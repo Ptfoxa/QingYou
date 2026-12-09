@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 图标背景：航海蓝（与主题 seed 一致） -->
-    <color name="ic_launcher_background">#0061A4</color>
+    <!-- 图标背景：纯白（与插画底色一致） -->
+    <color name="ic_launcher_background">#FFFFFF</color>
     <!-- 小部件文字/竖线色（浅色） -->
     <color name="widget_text_title">#1B1B1B</color>
     <color name="widget_text_body">#1B1B1B</color>
