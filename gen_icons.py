@@ -3,7 +3,7 @@
 输入：UI/icon/qingyou_new_icon.jpg（1440×1440 RGB 插画）
 输出：
 - app/src/main/res/mipmap-*/ic_launcher.png                  legacy 方形图标（内容约 85%，避免安装器圆角预览溢出）
-- app/src/main/res/drawable-*/ic_launcher_foreground.png     adaptive 前景（108dp）
+- app/src/main/res/drawable-*/ic_launcher_foreground.png     adaptive 前景（108dp，内置 18dp 安全边距，透明底）
 - app/src/main/res/drawable-*/ic_launcher_background.png     adaptive 纯白背景（108dp）
 
 母版先按非白内容包围盒居中裁成正方形（adaptive 留 6% 边距，legacy 留约 18%），再按密度缩放。原图右侧的尾巴
@@ -13,7 +13,7 @@
 import os
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(ROOT, "UI", "icon", "qingyou_new_icon.jpg")
@@ -59,7 +59,35 @@ def load_launcher_master(padding=PADDING):
     return canvas
 
 
+def make_adaptive_foreground(master, size):
+    """把母版压到 108dp 画布的中央 72dp，并保留透明背景。
+
+    部分安装器（如 QQ 的 APK 详情页）不解析 adaptive-icon 的 <inset>，
+    会直接把 108dp 前景铺在 72dp 背景上；把 18dp 内缩烘焙进 PNG 可兼容。
+    """
+    tmp = master.convert("RGB").copy()
+    ImageDraw.floodfill(tmp, (0, 0), (255, 0, 255), thresh=30)
+    arr = np.array(tmp)
+    background = ((arr[:, :, 0] == 255) & (arr[:, :, 1] == 0) &
+                  (arr[:, :, 2] == 255))
+    alpha = Image.fromarray(np.where(background, 0, 255).astype(np.uint8))
+    rgba = master.convert("RGBA")
+    rgba.putalpha(alpha)
+
+    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    inner = int(round(size * 72 / 108))
+    art = rgba.resize((inner, inner), Image.LANCZOS)
+    canvas.paste(art, ((size - inner) // 2, (size - inner) // 2), art)
+    return canvas
+
+
 def save_rgb(img, dst_path, w, h):
+    os.makedirs(os.path.dirname(dst_path), exist_ok=True)
+    img.resize((w, h), Image.LANCZOS).save(dst_path, "PNG", optimize=True)
+    print(f"{w}x{h}  {os.path.relpath(dst_path, ROOT)}")
+
+
+def save_rgba(img, dst_path, w, h):
     os.makedirs(os.path.dirname(dst_path), exist_ok=True)
     img.resize((w, h), Image.LANCZOS).save(dst_path, "PNG", optimize=True)
     print(f"{w}x{h}  {os.path.relpath(dst_path, ROOT)}")
@@ -71,8 +99,9 @@ def main():
     for dens, (launch_px, adapt_px) in DENSITY.items():
         save_rgb(legacy, os.path.join(RES, f"mipmap-{dens}", "ic_launcher.png"),
                  launch_px, launch_px)
-        save_rgb(launcher, os.path.join(RES, f"drawable-{dens}", "ic_launcher_foreground.png"),
-                 adapt_px, adapt_px)
+        save_rgba(make_adaptive_foreground(launcher, adapt_px),
+                  os.path.join(RES, f"drawable-{dens}", "ic_launcher_foreground.png"),
+                  adapt_px, adapt_px)
         save_rgb(Image.new("RGB", (adapt_px, adapt_px), (255, 255, 255)),
                  os.path.join(RES, f"drawable-{dens}", "ic_launcher_background.png"),
                  adapt_px, adapt_px)
