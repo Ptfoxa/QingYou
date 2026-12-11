@@ -90,6 +90,7 @@ internal fun SettingsPage(
     showBack: Boolean? = null,
     allowWallpaper: Boolean = false,
     scrollState: ScrollState = rememberScrollState(),
+    actions: @Composable () -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val embedded = LocalSettingsEmbedded.current
@@ -193,6 +194,7 @@ internal fun SettingsPage(
                 bandBrush = bandBrush,
                 // 宽屏侧栏折叠胶囊覆盖顶栏中央：标题按 rail 进度淡出（绘制阶段读取）
                 titleAlpha = LocalNavRailTitleAlpha.current,
+                actions = { actions() },
                 navigationIcon = if (!showBackButton) {
                     {}
                 } else {

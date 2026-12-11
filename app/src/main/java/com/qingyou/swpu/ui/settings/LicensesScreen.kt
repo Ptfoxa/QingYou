@@ -24,6 +24,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private const val APACHE_ASSET = "licenses/Apache-2.0.txt"
 private const val MISANS_ASSET = "licenses/MiSans-LICENSE.txt"
+private const val BOUNCY_CASTLE_ASSET = "licenses/BouncyCastle-LICENSE.txt"
 
 /** 许可全文段落：空行分块，正文折行合并，短小的编号/大写标题单独加粗。 */
 private data class LicenseBlock(val text: String, val heading: Boolean)
@@ -99,6 +100,7 @@ private fun ComponentRow(title: String, summary: String) {
 fun LicensesScreen(onBack: () -> Unit) {
     val apache = rememberAssetText(APACHE_ASSET)
     val miSans = rememberAssetText(MISANS_ASSET)
+    val bouncyCastle = rememberAssetText(BOUNCY_CASTLE_ASSET)
 
     ScreenScaffold(hideBottomBar = true) {
         SettingsPage(title = "开源许可", onBack = onBack) {
@@ -155,6 +157,10 @@ fun LicensesScreen(onBack: () -> Unit) {
                     "网络请求与 Cookie 会话",
                 )
                 ComponentRow(
+                    "Bouncy Castle Java · Bouncy Castle Licence（MIT）",
+                    "宿舍电费查询使用的 SM2 / SM4 加密库",
+                )
+                ComponentRow(
                     "Kotlin / kotlinx.coroutines · Apache-2.0",
                     "语言运行时与协程",
                 )
@@ -174,6 +180,10 @@ fun LicensesScreen(onBack: () -> Unit) {
             )
             Spacer(Modifier.height(8.dp))
             LicenseTextCard(parseLicense(miSans))
+
+            Spacer(Modifier.height(16.dp))
+            SettingsSectionTitle("Bouncy Castle 许可全文")
+            LicenseTextCard(parseLicense(bouncyCastle))
 
             Spacer(Modifier.height(16.dp))
             SettingsSectionTitle("Apache License 2.0 全文")
