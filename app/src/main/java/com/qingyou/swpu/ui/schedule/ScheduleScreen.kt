@@ -770,7 +770,7 @@ fun ScheduleScreen(
                                     } else {
                                         listOf(page)
                                     }
-                                    val onCreateBlocks: (List<Pair<Int, List<Int>>>) -> Unit = { blocks ->
+                                    val onCreateBlocks: (List<Pair<Int, List<Int>>>) -> List<Course> = { blocks ->
                                         val created = blocks.map { (day, secs) ->
                                             Course(
                                                 name = "新自定义课程",
@@ -790,6 +790,7 @@ fun ScheduleScreen(
                                         }
                                         mutateCustomCourses { it + created }
                                         toast("已添加 ${created.size} 个自定义方格，点击方格编辑内容")
+                                        created
                                     }
                                     if (page == 0) {
                                         ScheduleGrid(
