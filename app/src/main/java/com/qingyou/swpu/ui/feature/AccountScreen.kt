@@ -14,6 +14,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.qingyou.swpu.QingYouApplication
+import com.qingyou.swpu.SessionCheckJob
+import com.qingyou.swpu.ui.glass.LiquidGlassSwitch
+import com.qingyou.swpu.ui.settings.settingsCardBase
 import com.qingyou.swpu.data.net.WiseduSwpuClient
 import com.qingyou.swpu.ui.ScreenScaffold
 import com.qingyou.swpu.ui.glass.GlassDialog
@@ -43,6 +46,7 @@ fun AccountScreen(
 ) {
     val ctx = LocalContext.current
     val hasSession = remember { app.cookieStore.hasSession() }
+    var checks by remember { mutableStateOf(SessionCheckJob.enabled(ctx)) }
     val baseUrl = WiseduSwpuClient.DEFAULT_BASE_URL
     var showLogoutConfirm by remember { mutableStateOf(false) }
 
@@ -68,11 +72,26 @@ fun AccountScreen(
             Spacer(Modifier.height(8.dp))
             SettingsCard {
                 SettingsMiuixRow(
-                    title = if (hasSession) "已通过教务平台授权" else "离线缓存模式（会话未激活）",
+                    title = if (hasSession) "已保存教务会话" else "离线缓存模式（会话未激活）",
                     summary = "西南石油大学 · 金智本科教学服务平台（本机加密会话，不保存密码）",
                     icon = MiuixIcons.Symbol.ContactsCircle.toImageVector(),
                     accent = SettingsAccents.Blue,
                     showChevron = false,
+                )
+                BasicComponent(
+                    title = "后台校验教务会话",
+                    summary = if (checks) "约每 20 分钟联网一次，系统休眠时可能延后。\\n${SessionCheckJob.last(ctx)}"
+                        else "已关闭，仅在使用教务功能时验证",
+                    endActions = {
+                        LiquidGlassSwitch(
+                            checked = checks,
+                            onCheckedChange = {
+                                checks = it
+                                SessionCheckJob.setEnabled(ctx, it)
+                            },
+                            backdropColor = settingsCardBase(),
+                        )
+                    },
                 )
                 BasicComponent(
                     title = "教务系统地址",

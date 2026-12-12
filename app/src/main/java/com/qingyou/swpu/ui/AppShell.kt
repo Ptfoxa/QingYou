@@ -601,8 +601,7 @@ fun AppScreen(
                     visible = SessionGuard.expiredPrompt.value,
                     onDismissRequest = { SessionGuard.clear() },
                     title = "登录已失效，请重新登录",
-                    textString = "西南石油大学本科教学服务平台不支持同一账号在多台设备同时在线。" +
-                        "如果你刚才在电脑浏览器或其他设备登录了教务系统，本机登录态会被自动挤下线。\n\n" +
+                    textString = "教务会话可能因长时间未使用、系统维护或其他设备登录而失效。\\n\\n" +
                         "重新登录即可恢复同步课表、考试、成绩与查询空闲教室，本机已缓存的数据不会丢失。",
                     confirmText = "去重新登录",
                     onConfirm = {

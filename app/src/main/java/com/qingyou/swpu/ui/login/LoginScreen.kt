@@ -92,7 +92,6 @@ fun LoginScreen(
     var showWebView by remember { mutableStateOf(false) }
     var verifying by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf(hint) }
-    var currentWebUrl by remember { mutableStateOf<String?>(null) }
 
     fun captureCookiesAndVerify(auto: Boolean) {
         if (verifying) return
@@ -106,19 +105,12 @@ fun LoginScreen(
             add("${WiseduSwpuClient.DEFAULT_BASE_URL}/jwapp/sys/homeapp/")
             add("${WiseduSwpuClient.DEFAULT_BASE_URL}/jwapp/sys/homeapp/home/index.html")
             add("${WiseduSwpuClient.DEFAULT_BASE_URL}/jwapp/sys/homeapp/api/home/currentUser.do")
-            currentWebUrl?.takeIf { it.startsWith("https://${WiseduSwpuClient.DEFAULT_HOST}") }?.let { add(it) }
         }.distinct()
 
-        var importedAny = false
-        for (u in urlsToRead) {
-            val header = cm.getCookie(u)
-            if (!header.isNullOrBlank()) {
-                app.cookieStore.importFromWebViewCookieHeader(WiseduSwpuClient.DEFAULT_HOST, header)
-                importedAny = true
-            }
+        val headers = urlsToRead.mapNotNull { url ->
+            cm.getCookie(url)?.let { url.removePrefix(WiseduSwpuClient.DEFAULT_BASE_URL) to it }
         }
-
-        if (!importedAny) {
+        if (!app.cookieStore.importPortalCookies(headers)) {
             if (!auto) error = "尚未检测到登录 Cookie，请先完成登录"
             return
         }
@@ -145,7 +137,6 @@ fun LoginScreen(
             verifying = verifying,
             error = error,
             onBack = { showWebView = false },
-            onUrlChanged = { currentWebUrl = it },
             onHomeReached = { captureCookiesAndVerify(auto = true) },
             onManualConfirm = { captureCookiesAndVerify(auto = false) },
         )
@@ -289,7 +280,6 @@ private fun SwpuWebLoginView(
     verifying: Boolean,
     error: String?,
     onBack: () -> Unit,
-    onUrlChanged: (String?) -> Unit,
     onHomeReached: () -> Unit,
     onManualConfirm: () -> Unit,
 ) {
@@ -390,12 +380,10 @@ private fun SwpuWebLoginView(
 
                             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                                 pageLoading = true
-                                onUrlChanged(url)
                             }
 
                             override fun onPageFinished(view: WebView, url: String?) {
                                 pageLoading = false
-                                onUrlChanged(url)
                                 CookieManager.getInstance().flush()
                                 if (!triggeredSuccess && url != null && isPortalHomeUrl(url)) {
                                     triggeredSuccess = true

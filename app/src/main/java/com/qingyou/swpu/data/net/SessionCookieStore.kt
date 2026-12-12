@@ -48,12 +48,13 @@ class SessionCookieStore(private val context: Context) : CookieJar {
         loadPersisted()
     }
 
+    @Synchronized
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
         if (cookies.isEmpty()) return
         val store = map.computeIfAbsent(url.host) { CopyOnWriteArrayList() }
         val now = System.currentTimeMillis()
         for (c in cookies) {
-            store.removeAll { it.name == c.name }
+            store.removeAll { it.name == c.name && it.domain == c.domain && it.path == c.path }
             if (c.expiresAt > now && c.value.isNotEmpty()) {
                 store.add(c)
             }
@@ -62,36 +63,23 @@ class SessionCookieStore(private val context: Context) : CookieJar {
         persist()
     }
 
+    @Synchronized
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
         val store = map[url.host] ?: return emptyList()
         val now = System.currentTimeMillis()
-        return store.filter { it.expiresAt > now && it.matches(url) }
+        return store.filter { it.expiresAt > now && it.matches(url) }.sortedByDescending { it.path.length }
     }
 
-    /** 将 WebView 登录成功后拿到的 Cookie 头写入加密存储。 */
-    fun importFromWebViewCookieHeader(host: String, cookieHeader: String?) {
-        if (cookieHeader.isNullOrBlank()) return
-        val store = map.computeIfAbsent(host) { CopyOnWriteArrayList() }
-        val expiresAt = System.currentTimeMillis() + SESSION_TTL_MS
-        val pairs = cookieHeader.split(";")
-        for (raw in pairs) {
-            val idx = raw.indexOf('=')
-            if (idx <= 0) continue
-            val name = raw.substring(0, idx).trim()
-            val value = raw.substring(idx + 1).trim()
-            if (name.isEmpty()) continue
-            val cookie = Cookie.Builder()
-                .domain(host)
-                .path("/")
-                .name(name)
-                .value(value)
-                .expiresAt(expiresAt)
-                .secure()
-                .build()
-            store.removeAll { it.name == name }
-            if (value.isNotEmpty()) store.add(cookie)
-        }
+    /** WebView 不提供 Path。按从宽到窄的采样顺序，仅在首次出现时导入同一键值。 */
+    @Synchronized
+    fun importPortalCookies(headers: List<Pair<String, String>>): Boolean {
+        val host = WiseduSwpuClient.DEFAULT_HOST
+        val cookies = portalCookies(host, headers, System.currentTimeMillis() + SESSION_TTL_MS)
+        if (cookies.isEmpty()) return false
+        // 新登录不复用上一次的子应用令牌。
+        map[host] = CopyOnWriteArrayList(cookies)
         persist()
+        return true
     }
 
     /** 本机是否存有未过期的教务会话 Cookie。 */
@@ -102,6 +90,7 @@ class SessionCookieStore(private val context: Context) : CookieJar {
     }
 
     /** 清空本机保存的会话 Cookie 及 WebView 内残留的登录状态。 */
+    @Synchronized
     fun clearAll() {
         map.clear()
         runCatching {

@@ -15,8 +15,6 @@ import com.qingyou.swpu.data.model.Semester
 import com.qingyou.swpu.data.model.WeekDates
 import com.qingyou.swpu.data.model.parseWeeks
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.Interceptor
@@ -45,7 +43,7 @@ class WiseduSwpuClient(
 
     override val baseUrl: String = DEFAULT_BASE_URL
 
-    private val subAppMutex = Mutex()
+    private val sessionLock = Any()
     private val initializedSubApps: MutableSet<String> =
         java.util.Collections.synchronizedSet(mutableSetOf())
 
@@ -93,29 +91,62 @@ class WiseduSwpuClient(
         if (!cookieStore.hasSession(DEFAULT_HOST)) {
             return@withContext "未读取到教务平台会话 Cookie，请先完成登录"
         }
-        val firstErr = tryVerifyEndpoint("/jwapp/sys/homeapp/api/home/currentUser.do") { json ->
-            isApiSuccess(json) && json.optJSONObject("datas") != null
+        synchronized(sessionLock) {
+            initializedSubApps.clear()
+            when (probePortal()) {
+                PortalStatus.Active -> null
+                PortalStatus.Expired -> "教务会话已过期，请重新登录"
+                PortalStatus.Unknown -> "暂时无法校验教务会话，请检查网络或稍后重试"
+            }
         }
-        if (firstErr == null) return@withContext null
-
-        // 兜底用学期列表接口验证（部分登录态下 currentUser 返回结构可能不同）
-        val secondErr = tryVerifyEndpoint("/jwapp/sys/homeapp/api/home/kb/xnxq.do") { json ->
-            isApiSuccess(json) && json.optJSONArray("datas") != null
-        }
-        // 登录页探测时不触发主界面的掉线重登弹窗
-        com.qingyou.swpu.ui.SessionGuard.clear()
-        if (secondErr == null) null else firstErr
     }
 
-    private fun tryVerifyEndpoint(path: String, valid: (JSONObject) -> Boolean): String? =
-        try {
-            val json = getJson(path)
-            if (valid(json)) null else "教务接口返回异常状态（code=${json.opt("code")}）"
-        } catch (e: EduException) {
-            e.message ?: "教务会话验证失败"
-        } catch (e: Exception) {
-            "网络请求异常（${e.javaClass.simpleName}：${e.message ?: "未知错误"}）"
+    private fun probePortal(): PortalStatus =
+        portalStatus(probe(CURRENT_USER) { it.optJSONObject("datas") != null }) {
+            probe(TERMS) { it.optJSONArray("datas") != null }
         }
+
+    private fun probe(path: String, valid: (JSONObject) -> Boolean): PortalStatus = try {
+        val json = parseJsonOrThrowExpired(requestRaw(baseUrl + path))
+        if (isApiSuccess(json) && valid(json)) PortalStatus.Active else PortalStatus.Unknown
+    } catch (_: LoginRequired) {
+        PortalStatus.Expired
+    } catch (_: Exception) {
+        PortalStatus.Unknown
+    }
+
+    // 后台只读一次，不跟随登录跳转，不让维护页面回写匿名 Cookie。
+    private val heartbeat by lazy {
+        http.newBuilder().cookieJar(okhttp3.CookieJar.NO_COOKIES)
+            .followRedirects(false).retryOnConnectionFailure(false)
+            .callTimeout(15, TimeUnit.SECONDS).build()
+    }
+
+    internal fun checkInBackground(): PortalStatus {
+        val url = Request.Builder().url(baseUrl + CURRENT_USER).build().url
+        val cookies = cookieStore.loadForRequest(url)
+        if (cookies.isEmpty()) return PortalStatus.Expired
+        val request = Request.Builder().url(url)
+            .header("Cookie", cookies.joinToString("; ") { "${it.name}=${it.value}" }).build()
+        return try {
+            heartbeat.newCall(request).execute().use { response ->
+                val location = response.header("Location").orEmpty()
+                when {
+                    response.code == 401 || location.contains("jwauthapp/login") -> PortalStatus.Expired
+                    !response.isSuccessful -> PortalStatus.Unknown
+                    else -> {
+                        val json = parseJsonOrThrowExpired(response.body.string())
+                        if (isApiSuccess(json) && json.optJSONObject("datas") != null)
+                            PortalStatus.Active else PortalStatus.Unknown
+                    }
+                }
+            }
+        } catch (_: LoginRequired) {
+            PortalStatus.Expired
+        } catch (_: Exception) {
+            PortalStatus.Unknown
+        }
+    }
 
     override suspend fun fetchSemesters(): List<Semester> = withContext(Dispatchers.IO) {
         val json = getJson("/jwapp/sys/homeapp/api/home/kb/xnxq.do")
@@ -553,7 +584,7 @@ class WiseduSwpuClient(
                 .build()
             http.newCall(req).execute().close()
         }
-        subAppMutex.withLock {
+        synchronized(sessionLock) {
             initializedSubApps.clear()
         }
         cookieStore.clearAll()
@@ -561,26 +592,54 @@ class WiseduSwpuClient(
 
     // ---- 内部请求与解析 ----
 
+    private class LoginRequired : Exception()
+
     private fun throwSessionExpired(): Nothing {
         initializedSubApps.clear()
         com.qingyou.swpu.ui.SessionGuard.notifyExpired()
-        throw EduException("教务系统登录已失效（可能已在其他设备登录），请重新登录", sessionExpired = true)
+        throw EduException("教务会话已过期，请重新登录", sessionExpired = true)
     }
 
-    private suspend fun ensureSubAppSession(appCode: String) {
-        val already = subAppMutex.withLock { appCode in initializedSubApps }
-        if (already) return
+    private fun openSubApp(appCode: String) {
         val html = requestRaw("$baseUrl/jwapp/sys/$appCode/*default/index.do")
-        if (looksLikeLoginPage(html)) {
-            throwSessionExpired()
-        }
-        subAppMutex.withLock { initializedSubApps.add(appCode) }
+        if (loginPage(html)) throw LoginRequired()
+        initializedSubApps.add(appCode)
     }
 
-    private fun getJson(pathAndQuery: String): JSONObject {
-        val raw = requestRaw(baseUrl + pathAndQuery)
-        return parseJsonOrThrowExpired(raw)
+    private fun ensureSubAppSession(appCode: String) {
+        synchronized(sessionLock) {
+            if (appCode !in initializedSubApps) recover(null) { openSubApp(appCode) }
+        }
     }
+
+    /** 仅用于只读查询。先经官方入口恢复，再重试一次，子应用失败不代表全局失效。 */
+    private fun <T> recover(app: String?, query: () -> T): T {
+        try {
+            return query()
+        } catch (_: LoginRequired) {
+            synchronized(sessionLock) {
+                initializedSubApps.clear()
+                try {
+                    requestRaw("$baseUrl/jwapp/sys/homeapp/index.do")
+                } catch (_: LoginRequired) {
+                    // 入口跳转仍需通过 API 复核。
+                }
+                when (probePortal()) {
+                    PortalStatus.Expired -> throwSessionExpired()
+                    PortalStatus.Unknown -> throw EduException("暂时无法验证教务会话，请稍后重试")
+                    PortalStatus.Active -> try {
+                        if (app != null) openSubApp(app)
+                        return query()
+                    } catch (_: LoginRequired) {
+                        throw EduException("教务首页已登录，但该功能暂不可用，请稍后重试")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun getJson(pathAndQuery: String): JSONObject =
+        recover(null) { parseJsonOrThrowExpired(requestRaw(baseUrl + pathAndQuery)) }
 
     private fun postFormJson(path: String, form: Map<String, String>): JSONObject {
         val fb = FormBody.Builder()
@@ -591,8 +650,9 @@ class WiseduSwpuClient(
             .header("X-Requested-With", "XMLHttpRequest")
             .header("Accept", "application/json, text/javascript, */*; q=0.01")
             .build()
-        val raw = executeRequest(req)
-        return parseJsonOrThrowExpired(raw)
+        val app = path.removePrefix("/jwapp/sys/").substringBefore('/')
+            .takeIf { it in setOf("wdkb", "cjcx", "kxjas") }
+        return recover(app) { parseJsonOrThrowExpired(executeRequest(req)) }
     }
 
     private fun requestRaw(url: String): String {
@@ -605,13 +665,10 @@ class WiseduSwpuClient(
 
     private fun executeRequest(req: Request): String {
         http.newCall(req).execute().use { resp ->
-            val finalUrl = resp.request.url.toString()
-            if (finalUrl.contains("jwauthapp/login") || finalUrl.contains("sso.swpu.edu.cn")) {
-                throwSessionExpired()
-            }
-            if (resp.code == 401 || resp.code == 403) {
-                throwSessionExpired()
-            }
+            val finalUrl = resp.request.url
+            if (finalUrl.encodedPath.contains("jwauthapp/login") ||
+                finalUrl.host == "sso.swpu.edu.cn" || resp.code == 401
+            ) throw LoginRequired()
             if (!resp.isSuccessful) {
                 throw EduException("教务系统返回错误（HTTP ${resp.code}）")
             }
@@ -622,23 +679,21 @@ class WiseduSwpuClient(
     private fun parseJsonOrThrowExpired(raw: String): JSONObject {
         val trimmed = raw.trimStart()
         if (trimmed.startsWith("<")) {
-            if (looksLikeLoginPage(trimmed)) {
-                throwSessionExpired()
+            if (loginPage(trimmed)) {
+                throw LoginRequired()
             }
             throw EduException("教务系统返回了异常页面")
         }
-        return try {
+        val json = try {
             JSONObject(trimmed)
         } catch (_: Exception) {
             throw EduException("教务数据格式异常")
         }
+        if (!isApiSuccess(json) && loginRequired(json.optString("code"), json.optString("msg"))) {
+            throw LoginRequired()
+        }
+        return json
     }
-
-    private fun looksLikeLoginPage(body: String): Boolean =
-        body.contains("jwauthapp") ||
-            body.contains("login-index.do") ||
-            body.contains("账号登录") ||
-            body.contains("统一身份认证")
 
     private fun isApiSuccess(json: JSONObject): Boolean {
         val code = json.opt("code")?.toString() ?: return true
@@ -647,18 +702,7 @@ class WiseduSwpuClient(
 
     private fun ensureApiSuccess(json: JSONObject, fallbackMsg: String) {
         if (!isApiSuccess(json)) {
-            val code = json.opt("code")?.toString().orEmpty()
             val msg = cleanText(json.optString("msg", "")).ifEmpty { fallbackMsg }
-            if (
-                code == "401" ||
-                code == "403" ||
-                msg.contains("未登录") ||
-                msg.contains("登录超时") ||
-                msg.contains("会话") ||
-                msg.contains("重新登录")
-            ) {
-                throwSessionExpired()
-            }
             throw EduException(msg)
         }
     }
@@ -747,6 +791,8 @@ class WiseduSwpuClient(
         const val DEFAULT_BASE_URL = "https://$DEFAULT_HOST"
         const val LOGIN_URL =
             "$DEFAULT_BASE_URL/jwapp/sys/jwauthapp/login-index.do?service=https%3A%2F%2Fdeanservices.swpu.edu.cn%2Fjwapp%2Fsys%2Fhomeapp%2Findex.do"
+        private const val CURRENT_USER = "/jwapp/sys/homeapp/api/home/currentUser.do"
+        private const val TERMS = "/jwapp/sys/homeapp/api/home/kb/xnxq.do"
         private const val BROWSER_UA =
             "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
     }

@@ -1,5 +1,6 @@
 package com.qingyou.swpu.ui
 
+import com.qingyou.swpu.SessionCheckJob
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -85,6 +86,7 @@ fun AppRoot() {
     var lastCrash by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(loggedIn) {
         if (loggedIn) {
+            if (app.cookieStore.hasSession()) SessionCheckJob.schedule(app)
             DailySync.start(app)
             // 每次启动查一次新版本（进程内一次）；有更新时才弹更新对话框
             UpdateCenter.autoCheck(ctx)
@@ -126,6 +128,7 @@ fun AppRoot() {
                 onLogout = {
                     // 退出登录：彻底清除本机加密会话 Cookie、本地课表/考试/成绩缓存与页面状态
                     SessionGuard.clear()
+                    SessionCheckJob.stop(app, clear = true)
                     DailySync.cancel()
                     CoroutineScope(Dispatchers.IO).launch {
                         app.electricityClient.clearCache()
@@ -141,9 +144,10 @@ fun AppRoot() {
                 onRelogin = {
                     // 会话失效：不动本地缓存，只把用户送回登录页刷新会话
                     SessionGuard.clear()
+                    SessionCheckJob.stop(app, clear = true)
                     DailySync.cancel()
                     SchedulePageCache.errorState.value = null
-                    reloginHint = "教务平台不支持多设备同时在线，若在其他设备登录会顶掉本机状态，请重新登录"
+                    reloginHint = "教务会话已过期，请在学校网页重新验证。本机缓存仍保留。"
                     loggedIn = false
                 },
                 openSettingsRequest = openSettingsRequest,
