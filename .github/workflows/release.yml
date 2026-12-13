@@ -23,6 +23,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Check in-app release notes
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          NOTES=app/src/main/assets/whats_new.md
+          test "$(head -n 1 "$NOTES")" = "## $TAG 更新一览"
+          grep -q '^- .' "$NOTES"
+          grep -Fq "versionName = \"${TAG#v}\"" app/build.gradle.kts
+
       - name: Validate Gradle wrapper
         uses: gradle/actions/wrapper-validation@v6
 
@@ -95,7 +106,9 @@ jobs:
           SIZE_BYTES=$(wc -c < "$OUT_APK")
           SHA256=$(sha256sum "$OUT_APK" | awk '{print toupper($1)}')
 
-          cat > release-notes.md <<EOF
+          cp app/src/main/assets/whats_new.md release-notes.md
+          cat >> release-notes.md <<EOF
+
           面向**西南石油大学（成都校区 / 南充校区）**本科教学服务平台（\`https://deanservices.swpu.edu.cn\`）的轻量原生 Android 客户端 **轻柚 (QingYou)** 正式发布包（正式签名版）。
 
           ## 国内高速下载（推荐，无需科学上网）

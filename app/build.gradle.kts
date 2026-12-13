@@ -13,8 +13,8 @@ android {
         applicationId = "com.qingyou.swpu"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.4.1"
+        versionCode = 6
+        versionName = "0.4.2"
         // 按用户偏好仅构建 arm64-v8a（真机目标）
         ndk {
             abiFilters.add("arm64-v8a")
@@ -114,8 +114,8 @@ androidComponents {
     listOf("debug", "preview").forEach { previewType ->
         onVariants(selector().withBuildType(previewType)) { variant ->
             variant.outputs.forEach { output ->
-                output.versionCode.set(7)
-                output.versionName.set("0.4.0-preview")
+                output.versionCode.set(8)
+                output.versionName.set("0.4.2-preview")
             }
         }
     }
