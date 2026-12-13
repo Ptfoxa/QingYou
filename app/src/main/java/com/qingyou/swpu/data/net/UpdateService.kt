@@ -2,19 +2,29 @@ package com.qingyou.swpu.data.net
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
-import kotlinx.coroutines.Dispatchers
+import com.qingyou.swpu.BuildConfig
+import java.io.EOFException
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import org.json.JSONException
 import org.json.JSONObject
-import java.io.File
-import java.util.concurrent.TimeUnit
 
 /** GitHub Release 最新版本信息。 */
 data class ReleaseInfo(
@@ -28,6 +38,8 @@ data class ReleaseInfo(
     val apkApiUrl: String?,
     val apkName: String?,
     val apkSize: Long,
+    val sourceLabel: String = "GitHub",
+    val sha256: String? = null,
 )
 
 /**
@@ -38,166 +50,183 @@ data class ReleaseInfo(
 object UpdateService {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
+        .followSslRedirects(false)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .callTimeout(9, TimeUnit.SECONDS)
         .build()
 
-    // 安装包走 GitHub 的对象存储重定向，网络慢时 15s 读超时不够用
     private val downloadClient = client.newBuilder()
-        .readTimeout(60, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
+        .callTimeout(3, TimeUnit.MINUTES)
         .build()
 
-    /** 拉取最新 Release：Gitee 镜像优先（若配置），GitHub 兜底；失败返回 null。 */
-    suspend fun fetchLatest(): ReleaseInfo? =
-        fetchGitee(ProjectRepo.giteeLatestReleaseApi) ?: fetchGithub(ProjectRepo.latestReleaseApi)
-
-    /** Gitee Release：附件为直链（无 api 资产地址与文件大小）。 */
-    private suspend fun fetchGitee(apiUrl: String?): ReleaseInfo? = withContext(Dispatchers.IO) {
-        if (apiUrl == null) return@withContext null
-        try {
-            val req = Request.Builder().url(apiUrl).build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val body = resp.body?.string() ?: return@use null
-                val obj = JSONObject(body)
-                val tag = obj.optString("tag_name")
-                if (tag.isEmpty()) return@use null
-                val assets = obj.optJSONArray("assets")
-                val candidates = if (assets != null) {
-                    (0 until assets.length())
-                        .mapNotNull { assets.optJSONObject(it) }
-                        .filter { it.optString("name").endsWith(".apk", ignoreCase = true) }
-                } else {
-                    emptyList()
-                }
-                val apk = candidates.firstOrNull {
-                    it.optString("name").contains("arm64", ignoreCase = true)
-                } ?: candidates.firstOrNull()
-                ReleaseInfo(
-                    tagName = tag,
-                    title = obj.optString("name"),
-                    htmlUrl = "https://gitee.com/${ProjectRepo.GITEE_SLUG}/releases/tag/$tag",
-                    notes = obj.optString("body"),
-                    apkUrl = apk?.optString("browser_download_url")?.takeIf { it.isNotEmpty() },
-                    apkApiUrl = null,
-                    apkName = apk?.optString("name")?.takeIf { it.isNotEmpty() },
-                    apkSize = 0L,
-                )
-            }
-        } catch (_: Exception) {
-            null
+    // Cancellation on pause also interrupts a blocked socket read.
+    private suspend fun <T> Call.read(block: (Response) -> T): T = withContext(Dispatchers.IO) {
+        suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { cancel() }
+            cont.resumeWith(runCatching { execute().use(block) })
         }
     }
 
-    /** GitHub Release：资产另有 api 下载地址（校园网常被阻断，下载时优先）。 */
-    private suspend fun fetchGithub(apiUrl: String?): ReleaseInfo? = withContext(Dispatchers.IO) {
-        if (apiUrl == null) return@withContext null
-        try {
-            val req = Request.Builder()
-                .url(apiUrl)
-                .header("Accept", "application/vnd.github+json")
+    suspend fun fetchLatest(): ReleaseInfo? {
+        val slug = ProjectRepo.SLUG
+        val github = ProjectRepo.latestReleaseApi ?: return null
+        val mirror = UpdateRoutes.mirrorUrl(slug)
+        val sources = listOfNotNull(github, ProjectRepo.giteeLatestReleaseApi, mirror)
+        val info = UpdateRoutes.firstAvailable(sources) { url ->
+            val request = Request.Builder().url(url)
+                .header("Accept", if (url == github) "application/vnd.github+json" else "*/*")
                 .build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val body = resp.body?.string() ?: return@use null
-                val obj = JSONObject(body)
-                // 同一个 Release 也可能带别的附件，优先取 arm64-v8a（唯一构建目标）
-                val assets = obj.optJSONArray("assets")
-                val candidates = if (assets != null) {
-                    (0 until assets.length())
-                        .mapNotNull { assets.optJSONObject(it) }
-                        .filter { it.optString("name").endsWith(".apk", ignoreCase = true) }
-                } else {
-                    emptyList()
+            client.newCall(request).read { response ->
+                if (response.code != 200) return@read null
+                val source = response.body.source()
+                if (source.request(256 * 1024L + 1)) return@read null
+                val text = source.readUtf8()
+                if (url == mirror) return@read UpdateRoutes.mirroredRelease(slug, text)
+                try {
+                    parseRelease(JSONObject(text), url == github)
+                } catch (_: JSONException) {
+                    null
                 }
-                val apk = candidates.firstOrNull {
-                    it.optString("name").contains("arm64", ignoreCase = true)
-                } ?: candidates.firstOrNull()
-                ReleaseInfo(
-                    tagName = obj.optString("tag_name"),
-                    title = obj.optString("name"),
-                    htmlUrl = obj.optString("html_url"),
-                    notes = obj.optString("body"),
-                    apkUrl = apk?.optString("browser_download_url")?.takeIf { it.isNotEmpty() },
-                    apkApiUrl = apk?.optString("url")?.takeIf { it.isNotEmpty() },
-                    apkName = apk?.optString("name")?.takeIf { it.isNotEmpty() },
-                    apkSize = apk?.optLong("size") ?: 0L,
-                )
             }
-        } catch (_: Exception) {
-            null
-        }
+        } ?: return null
+        // Preview builds have a separate package id. Never present a stable APK as their upgrade.
+        return if (BuildConfig.APPLICATION_ID.endsWith(".preview")) {
+            info.copy(apkUrl = null, apkApiUrl = null)
+        } else info
     }
 
-    /**
-     * 下载安装包到 `cacheDir/update/`（每次先清掉旧包），进度回调 0..1。
-     * 下载期间可被协程取消：取消时抛 CancellationException，半截文件留待下次清理。
-     */
+    private fun parseRelease(obj: JSONObject, github: Boolean): ReleaseInfo? {
+        val tag = obj.optString("tag_name")
+        if (!UpdateRoutes.validTag(tag) || obj.optBoolean("prerelease") || obj.optBoolean("draft")) return null
+        val slug = if (github) ProjectRepo.SLUG else ProjectRepo.GITEE_SLUG
+        val base = if (github) "https://github.com/$slug" else "https://gitee.com/$slug"
+        val assets = obj.optJSONArray("assets") ?: return null
+        val apk = (0 until assets.length()).mapNotNull { assets.optJSONObject(it) }
+            .filter { it.optString("name").endsWith(".apk", ignoreCase = true) }
+            .maxByOrNull { if (it.optString("name").contains("arm64", true)) 1 else 0 }
+            ?: return null
+        val direct = apk.optString("browser_download_url").takeIf { it.startsWith("$base/") }
+            ?: return null
+        val id = apk.optLong("id")
+        return ReleaseInfo(
+            tagName = tag, title = obj.optString("name"), htmlUrl = "$base/releases/tag/$tag",
+            notes = obj.optString("body").substringBefore("## 国内高速下载").trim(),
+            apkUrl = direct,
+            apkApiUrl = if (github && id > 0) "https://api.github.com/repos/$slug/releases/assets/$id" else null,
+            apkName = apk.optString("name"), apkSize = apk.optLong("size"),
+            sourceLabel = if (github) "GitHub" else "Gitee",
+            sha256 = UpdateRoutes.parseDigest(apk.optString("digest")),
+        )
+    }
+
+    /** One user-initiated transfer; an interrupted body can resume twice across all routes. */
     suspend fun downloadApk(
         ctx: Context,
         info: ReleaseInfo,
         onProgress: (Float) -> Unit,
     ): File = withContext(Dispatchers.IO) {
-        // 优先 api.github.com：github.com 的下载页在校园网/移动网络常被阻断，
-        // 而 API 资产地址在同一网络下实测可用（2026-11-03 真机超时确认）
-        val url = info.apkApiUrl ?: info.apkUrl
-            ?: throw IllegalStateException("该版本没有提供安装包")
+        val urls = UpdateRoutes.downloads(info, ProjectRepo.SLUG)
         val dir = File(ctx.cacheDir, "update").apply { mkdirs() }
-        dir.listFiles()?.forEach { it.delete() }
-        // 附件名来自网络，只取最后一段，避免拼出目录穿越路径
-        val safeName = (info.apkName ?: "update.apk").substringAfterLast('/')
-            .substringAfterLast('\\')
-            .ifBlank { "update.apk" }
-        val target = File(dir, safeName)
-        val part = File(dir, "$safeName.part")
-        val req = Request.Builder()
-            .url(url)
-            .apply {
-                // GitHub API 资产需显式声明二进制；Gitee 直链用默认 Accept 即可
-                if (url.startsWith("https://api.github.com/")) {
-                    header("Accept", "application/octet-stream")
-                }
-            }
-            .build()
-        downloadClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw IllegalStateException("下载失败（HTTP ${resp.code}）")
-            val body = resp.body ?: throw IllegalStateException("下载失败（空响应）")
-            val total = body.contentLength().takeIf { it > 0 } ?: info.apkSize
-            var lastPct = -1
-            body.byteStream().use { input ->
-                part.outputStream().use { out ->
-                    val buf = ByteArray(64 * 1024)
-                    var written = 0L
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val read = input.read(buf)
-                        if (read <= 0) break
-                        out.write(buf, 0, read)
-                        written += read
-                        if (total > 0) {
-                            val pct = (written * 100 / total).toInt().coerceIn(0, 100)
-                            if (pct != lastPct) {
-                                lastPct = pct
-                                onProgress(pct / 100f)
+        val part = File.createTempFile("download-", ".apk", dir)
+        val target = File(dir, "QingYou-update.apk")
+        var resumesLeft = 2
+        try {
+            UpdateRoutes.firstAvailable(urls) { url ->
+                if (part.length() != 0L) part.outputStream().close()
+                onProgress(0f)
+                var offset = 0L
+                var total = info.apkSize.takeIf { it > 0 } ?: -1L
+                while (true) {
+                    val job = currentCoroutineContext()
+                    job.ensureActive()
+                    val req = Request.Builder().url(url).header("Accept-Encoding", "identity").apply {
+                        if (url == info.apkApiUrl) header("Accept", "application/octet-stream")
+                        if (offset > 0) header("Range", "bytes=$offset-")
+                    }.build()
+                    try {
+                        val complete = downloadClient.newCall(req).read { resp ->
+                            if (offset == 0L) {
+                                if (resp.code != 200) return@read false
+                                if (total < 0) total = resp.body.contentLength()
+                            } else if (!UpdateRoutes.acceptRange(resp.code, resp.header("Content-Range"), offset, total)) {
+                                return@read false
                             }
+                            if (total > UpdateRoutes.MAX_BYTES) return@read false
+                            val input = resp.body.byteStream()
+                            var written = offset
+                            var percent = -1
+                            FileOutputStream(part, offset > 0).use { out ->
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    job.ensureActive()
+                                    val count = input.read(buf)
+                                    if (count < 0) break
+                                    written += count
+                                    if (written > UpdateRoutes.MAX_BYTES || (total > 0 && written > total)) return@read false
+                                    out.write(buf, 0, count)
+                                    if (total > 0) {
+                                        val next = (written * 100 / total).toInt()
+                                        if (next > percent) {
+                                            percent = next
+                                            onProgress(next / 100f)
+                                        }
+                                    }
+                                }
+                            }
+                            if (total > 0 && written < total) throw EOFException()
+                            written > 0
                         }
+                        if (!complete) return@firstAvailable null
+                        break
+                    } catch (e: IOException) {
+                        job.ensureActive()
+                        val received = part.length()
+                        if (resumesLeft == 0 || received <= offset || received >= total) throw e
+                        resumesLeft--
+                        offset = received
                     }
                 }
-            }
+                if (info.sha256 != null && sha256(part) != info.sha256) return@firstAvailable null
+                if (validateApk(ctx, part, info.tagName) != null) return@firstAvailable null
+                true
+            } ?: throw IOException("下载源不可用或安装包校验失败，请稍后重试")
+            currentCoroutineContext().ensureActive()
+            if (!part.renameTo(target)) throw IOException("无法保存安装包")
+            target
+        } finally {
+            part.delete()
         }
-        if (!part.renameTo(target)) throw IllegalStateException("下载失败（无法保存安装包）")
-        target
     }
 
-    /** 校验下载到的 APK：必须是本应用，且 versionCode 高于已安装版本。返回 null 表示通过。 */
-    fun validateApk(ctx: Context, file: File): String? {
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /** Use the installed app's signer as trust anchor even if the mirror has no checksum. */
+    @Suppress("DEPRECATION")
+    fun validateApk(ctx: Context, file: File, expectedTag: String? = null): String? {
         val pm = ctx.packageManager
-        @Suppress("DEPRECATION")
-        val archive = pm.getPackageArchiveInfo(file.absolutePath, 0)
+        val flags = PackageManager.GET_SIGNATURES
+        val archive = pm.getPackageArchiveInfo(file.absolutePath, flags)
             ?: return "安装包损坏或不是 APK"
         if (archive.packageName != ctx.packageName) return "安装包不属于本应用"
-        @Suppress("DEPRECATION")
-        val installed = pm.getPackageInfo(ctx.packageName, 0)
+        if (expectedTag != null && archive.versionName != expectedTag.removePrefix("v")) return "版本号不匹配"
+        val installed = pm.getPackageInfo(ctx.packageName, flags)
+        val signers = archive.signatures?.toSet()
+        if (signers.isNullOrEmpty() || signers != installed.signatures?.toSet()) return "安装包签名不一致"
         if (PackageInfoCompat.getLongVersionCode(archive) <= PackageInfoCompat.getLongVersionCode(installed)) {
             return "安装包版本不高于当前版本"
         }
@@ -239,13 +268,13 @@ object UpdateService {
             val b = c.getOrElse(i) { 0 }
             if (a != b) return a > b
         }
-        return false
+        return currentVersion.contains('-') && !remoteTag.contains('-')
     }
 
     private fun parse(v: String): List<Int> =
         v.trim()
             .removePrefix("v")
             .removePrefix("V")
-            .split('.', '-', '+')
+            .substringBefore('-').substringBefore('+').split('.')
             .mapNotNull { it.takeWhile(Char::isDigit).toIntOrNull() }
 }

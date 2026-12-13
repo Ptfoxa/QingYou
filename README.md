@@ -17,7 +17,7 @@
 
 ## 隐私与本地存储边界
 
-轻柚不自建数据服务器。教务数据来自学校，电费查询连接中国农业银行，版本检查连接发布平台。课程提醒与倒计时均在本机计算。
+轻柚不自建数据服务器。教务数据来自学校，电费查询连接中国农业银行，版本检查优先连接 GitHub，失败时通过 JSDMirror 查询公开版本号。用户主动下载时，官方通道失败后可通过 ghproxy.net 获取安装包。更新请求不携带教务登录信息。课程提醒与倒计时均在本机计算。
 
 1. **仅存本机**：
    - 教务登录会话 Cookie：优先加密保存在 `EncryptedSharedPreferences`（AES256-GCM），设备密钥服务不可用时回退到应用私有存储。应用不保存明文密码。
@@ -33,12 +33,12 @@
 前往 [GitHub Releases](https://github.com/Ptfoxa/QingYou/releases/latest) 获取最新正式安装包（仅支持 `arm64-v8a` 架构 Android 8.0+ 设备）：
 
 - **GitHub 官方直链**：  
-  `https://github.com/Ptfoxa/QingYou/releases/download/v0.4.2/QingYou-v0.4.2-arm64-v8a.apk`
+  `https://github.com/Ptfoxa/QingYou/releases/download/v0.4.3/QingYou-v0.4.3-arm64-v8a.apk`
 - **国内高速镜像加速（无需科学上网，推荐直接点击下载）**：
-  - 加速通道 1（ghfast）：[点击下载 QingYou-v0.4.2-arm64-v8a.apk](https://ghfast.top/https://github.com/Ptfoxa/QingYou/releases/download/v0.4.2/QingYou-v0.4.2-arm64-v8a.apk)
-  - 加速通道 2（gh-proxy）：[点击下载 QingYou-v0.4.2-arm64-v8a.apk](https://gh-proxy.com/https://github.com/Ptfoxa/QingYou/releases/download/v0.4.2/QingYou-v0.4.2-arm64-v8a.apk)
+  - 加速通道 1（ghfast）：[点击下载 QingYou-v0.4.3-arm64-v8a.apk](https://ghfast.top/https://github.com/Ptfoxa/QingYou/releases/download/v0.4.3/QingYou-v0.4.3-arm64-v8a.apk)
+  - 加速通道 2（gh-proxy）：[点击下载 QingYou-v0.4.3-arm64-v8a.apk](https://gh-proxy.com/https://github.com/Ptfoxa/QingYou/releases/download/v0.4.3/QingYou-v0.4.3-arm64-v8a.apk)
 
-> **提示**：如遇系统提示「未知来源应用」属于个人开发包正常提示；请在 Release 页面核对 `SHA-256` 校验值。从 `v0.2.0` 起已启用正式发布签名，若从早期的 `v0.1.0` 升级请先卸载旧版再安装；后续所有 `v0.2.x+` 正式版均可直接覆盖更新。若希望后续在 App 内实现国内源自动检查更新，可将安装包同步一份到 Gitee Releases，并在 `ProjectRepo.GITEE_SLUG` 中填入仓库地址。
+> **提示**：如遇系统提示「未知来源应用」属于个人开发包正常提示；请在 Release 页面核对 `SHA-256` 校验值。从 `v0.2.0` 起已启用正式发布签名，若从早期的 `v0.1.0` 升级请先卸载旧版再安装；后续所有 `v0.2.x+` 正式版均可直接覆盖更新。自动检查仅在前台运行，正常间隔为 12 小时。也可在「设置 → 关于 → 检查更新」手动检查。
 
 ## 构建说明
 

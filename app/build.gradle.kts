@@ -13,8 +13,8 @@ android {
         applicationId = "com.qingyou.swpu"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.4.2"
+        versionCode = 7
+        versionName = "0.4.3"
         // 按用户偏好仅构建 arm64-v8a（真机目标）
         ndk {
             abiFilters.add("arm64-v8a")
@@ -29,6 +29,12 @@ android {
     val hasReleaseSigning = releaseKeystore.exists() &&
         providers.gradleProperty("QINGYOU_RELEASE_STORE_PASSWORD").orNull != null
     signingConfigs {
+        create("previewTest") {
+            initWith(getByName("debug"))
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+        }
         create("release") {
             // Keep META-INF signatures for installers that also inspect JAR entries.
             enableV1Signing = true
@@ -68,7 +74,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             applicationIdSuffix = ".preview"
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("previewTest")
             matchingFallbacks += listOf("release")
         }
     }
@@ -114,8 +120,8 @@ androidComponents {
     listOf("debug", "preview").forEach { previewType ->
         onVariants(selector().withBuildType(previewType)) { variant ->
             variant.outputs.forEach { output ->
-                output.versionCode.set(8)
-                output.versionName.set("0.4.2-preview")
+                output.versionCode.set(10)
+                output.versionName.set("0.4.3-preview")
             }
         }
     }

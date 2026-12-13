@@ -24,6 +24,7 @@ import com.qingyou.swpu.ui.settings.SettingsCard
 import com.qingyou.swpu.ui.settings.SettingsPage
 import com.qingyou.swpu.ui.settings.settingsCardBase
 import com.qingyou.swpu.ui.settings.SettingsSectionTitle
+import com.qingyou.swpu.ui.update.UpdateCenter
 import top.yukonga.miuix.kmp.basic.BasicComponent
 
 /**
@@ -142,13 +143,14 @@ fun FeatureDisplayScreen(
                 )
                 ToggleRow(
                     title = "自动检查更新",
-                    subtitle = "每次启动时查询 GitHub Releases；关闭后不再自动检查，" +
-                        "仍可在「关于 → 检查更新」手动检查",
+                    subtitle = "前台运行时低频自动检查更新（每 12 小时一次，网络失败后退避重试）；" +
+                        "关闭后不再自动检查，仍可在「关于 → 检查更新」手动检查",
                     value = autoCheckUpdate,
                     loaded = loaded,
                     onChanged = {
                         autoCheckUpdate = it
                         app.store.saveAutoCheckUpdate(it)
+                        UpdateCenter.setAutoCheckEnabled(ctx, it)
                     },
                 )
             }

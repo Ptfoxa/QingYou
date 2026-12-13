@@ -101,10 +101,20 @@ fun AppRoot() {
         val lifecycle = LocalLifecycleOwner.current.lifecycle
         DisposableEffect(lifecycle, app) {
             val observer = LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_RESUME) DailySync.resumeIfDeferred(app)
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> {
+                        DailySync.resumeIfDeferred(app)
+                        UpdateCenter.setForeground(app, true)
+                    }
+                    Lifecycle.Event.ON_PAUSE -> UpdateCenter.setForeground(app, false)
+                    else -> Unit
+                }
             }
             lifecycle.addObserver(observer)
-            onDispose { lifecycle.removeObserver(observer) }
+            onDispose {
+                lifecycle.removeObserver(observer)
+                UpdateCenter.setForeground(app, false)
+            }
         }
     }
 
@@ -113,8 +123,6 @@ fun AppRoot() {
     LaunchedEffect(loggedIn) {
         if (loggedIn) {
             DailySync.start(app)
-            // 每次启动查一次新版本（进程内一次）；有更新时才弹更新对话框
-            UpdateCenter.autoCheck(ctx)
             // 开屏广告只在进入主界面的首次启动弹：Activity 重建、登出再登录都不重复
             if (!SplashAdGate.shown) {
                 SplashAdGate.shown = true
