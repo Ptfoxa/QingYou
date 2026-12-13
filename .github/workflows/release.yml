@@ -68,15 +68,20 @@ jobs:
             -PQINGYOU_RELEASE_KEY_ALIAS="$ALIAS" \
             --stacktrace
 
-      - name: Verify APK certificate is formal release key
+      - name: Verify APK signatures and pinned release certificate
         run: |
-          APK_PATH=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
-          CERT_INFO=$(keytool -printcert -jarfile "$APK_PATH")
+          set -euo pipefail
+          APK_PATH=app/build/outputs/apk/release/app-release.apk
+          TOOLS="$ANDROID_HOME/build-tools/37.0.0"
+          "$TOOLS/zipalign" -c -P 16 4 "$APK_PATH"
+          # Include API 23 in verification so apksigner also checks the JAR signature.
+          CERT_INFO=$("$TOOLS/apksigner" verify --min-sdk-version 23 --verbose --print-certs "$APK_PATH")
           echo "$CERT_INFO"
-          if echo "$CERT_INFO" | grep -qi "Android Debug"; then
-            echo "::error::APK was signed with Android Debug key instead of formal release keystore!"
-            exit 1
-          fi
+          for SCHEME in v1 v2 v3; do
+            grep -Eq "^Verified using $SCHEME scheme .*: true$" <<< "$CERT_INFO"
+          done
+          grep -Fxq "Number of signers: 1" <<< "$CERT_INFO"
+          grep -Fq "certificate SHA-256 digest: a3eccc0bed3306fb00e1857b44ceb544dec953ea5abf978b0caf30c9d5c470af" <<< "$CERT_INFO"
 
       - name: Package & publish GitHub Release
         env:

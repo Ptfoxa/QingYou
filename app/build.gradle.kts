@@ -13,8 +13,8 @@ android {
         applicationId = "com.qingyou.swpu"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 5
+        versionName = "0.4.1"
         // 按用户偏好仅构建 arm64-v8a（真机目标）
         ndk {
             abiFilters.add("arm64-v8a")
@@ -30,6 +30,10 @@ android {
         providers.gradleProperty("QINGYOU_RELEASE_STORE_PASSWORD").orNull != null
     signingConfigs {
         create("release") {
+            // Keep META-INF signatures for installers that also inspect JAR entries.
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
             if (hasReleaseSigning) {
                 storeFile = releaseKeystore
                 storePassword = providers.gradleProperty("QINGYOU_RELEASE_STORE_PASSWORD").orNull

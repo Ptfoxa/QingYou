@@ -33,10 +33,10 @@
 前往 [GitHub Releases](https://github.com/Ptfoxa/QingYou/releases/latest) 获取最新正式安装包（仅支持 `arm64-v8a` 架构 Android 8.0+ 设备）：
 
 - **GitHub 官方直链**：  
-  `https://github.com/Ptfoxa/QingYou/releases/download/v0.4.0/QingYou-v0.4.0-arm64-v8a.apk`
+  `https://github.com/Ptfoxa/QingYou/releases/download/v0.4.1/QingYou-v0.4.1-arm64-v8a.apk`
 - **国内高速镜像加速（无需科学上网，推荐直接点击下载）**：
-  - 加速通道 1（ghfast）：[点击下载 QingYou-v0.4.0-arm64-v8a.apk](https://ghfast.top/https://github.com/Ptfoxa/QingYou/releases/download/v0.4.0/QingYou-v0.4.0-arm64-v8a.apk)
-  - 加速通道 2（gh-proxy）：[点击下载 QingYou-v0.4.0-arm64-v8a.apk](https://gh-proxy.com/https://github.com/Ptfoxa/QingYou/releases/download/v0.4.0/QingYou-v0.4.0-arm64-v8a.apk)
+  - 加速通道 1（ghfast）：[点击下载 QingYou-v0.4.1-arm64-v8a.apk](https://ghfast.top/https://github.com/Ptfoxa/QingYou/releases/download/v0.4.1/QingYou-v0.4.1-arm64-v8a.apk)
+  - 加速通道 2（gh-proxy）：[点击下载 QingYou-v0.4.1-arm64-v8a.apk](https://gh-proxy.com/https://github.com/Ptfoxa/QingYou/releases/download/v0.4.1/QingYou-v0.4.1-arm64-v8a.apk)
 
 > **提示**：如遇系统提示「未知来源应用」属于个人开发包正常提示；请在 Release 页面核对 `SHA-256` 校验值。从 `v0.2.0` 起已启用正式发布签名，若从早期的 `v0.1.0` 升级请先卸载旧版再安装；后续所有 `v0.2.x+` 正式版均可直接覆盖更新。若希望后续在 App 内实现国内源自动检查更新，可将安装包同步一份到 Gitee Releases，并在 `ProjectRepo.GITEE_SLUG` 中填入仓库地址。
 
