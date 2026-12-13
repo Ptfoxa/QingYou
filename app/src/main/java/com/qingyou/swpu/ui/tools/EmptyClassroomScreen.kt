@@ -191,7 +191,7 @@ fun EmptyClassroomScreen(onBack: () -> Unit) {
         }
     }
 
-    fun executeQuery(forceDuringQuiet: Boolean = false, isManual: Boolean = false) {
+    fun executeQuery(isManual: Boolean = false) {
         if (selectedSections.isEmpty()) {
             error = "请至少选择一个节次"
             return
@@ -218,7 +218,7 @@ fun EmptyClassroomScreen(onBack: () -> Unit) {
             }
             return
         }
-        if (!forceDuringQuiet && DailySync.isQuietHours()) {
+        if (DailySync.isQuietHours()) {
             quietNotice = true
             error = null
             loading = false
@@ -314,7 +314,7 @@ fun EmptyClassroomScreen(onBack: () -> Unit) {
         }
         loadBuildingsFor(selectedCampusId)
         if (!DailySync.isQuietHours()) {
-            executeQuery(forceDuringQuiet = false, isManual = false)
+            executeQuery(isManual = false)
         } else {
             quietNotice = true
         }
@@ -385,7 +385,6 @@ fun EmptyClassroomScreen(onBack: () -> Unit) {
                                             buildings = emptyList()
                                             loadBuildingsFor(campus.id)
                                             executeQuery(
-                                                forceDuringQuiet = DailySync.isQuietHours(),
                                                 isManual = false,
                                             )
                                         }
@@ -525,7 +524,7 @@ fun EmptyClassroomScreen(onBack: () -> Unit) {
 
                     // 查询按钮
                     Button(
-                        onClick = { executeQuery(forceDuringQuiet = true, isManual = true) },
+                        onClick = { executeQuery(isManual = true) },
                         enabled = !loading,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -568,7 +567,7 @@ fun EmptyClassroomScreen(onBack: () -> Unit) {
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "当前处于教务系统夜间维护时段（00:00–06:00），已暂缓自动查询；点击上方「查询空闲教室」仍可手动尝试。",
+                            "当前处于夜间保护时段（00:00–06:00），仅显示已有缓存，请在 06:00 后重新查询。",
                             fontSize = 13.5.sp,
                             color = scheme.onSurfaceVariant,
                         )
@@ -587,7 +586,7 @@ fun EmptyClassroomScreen(onBack: () -> Unit) {
                         Spacer(Modifier.height(8.dp))
                         Text(error!!, fontSize = 13.5.sp, color = scheme.error)
                         Spacer(Modifier.height(12.dp))
-                        FilledTonalButton(onClick = { executeQuery(forceDuringQuiet = true, isManual = true) }) {
+                        FilledTonalButton(onClick = { executeQuery(isManual = true) }) {
                             Text("重试")
                         }
                     }

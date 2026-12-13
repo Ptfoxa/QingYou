@@ -1,18 +1,26 @@
 package com.qingyou.swpu.ui.settings
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -29,13 +37,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -50,13 +63,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import com.qingyou.swpu.QingYouApplication
 import com.qingyou.swpu.data.net.ProjectRepo
+import com.qingyou.swpu.domain.reminder.CourseReminderPrefs
+import com.qingyou.swpu.notification.CourseReminderCoordinator
+import com.qingyou.swpu.notification.CourseReminderNotifier
+import com.qingyou.swpu.notification.CourseReminderStore
 import com.qingyou.swpu.ui.PredictiveSlideOver
 import com.qingyou.swpu.ui.ScreenScaffold
 import com.qingyou.swpu.ui.TabletUi
@@ -64,6 +90,7 @@ import com.qingyou.swpu.ui.feature.AccountScreen
 import com.qingyou.swpu.ui.feature.FeatureDisplayScreen
 import com.qingyou.swpu.ui.feature.PersonalizeScreen
 import com.qingyou.swpu.ui.glass.GlassDialog
+import com.qingyou.swpu.ui.glass.LiquidGlassSwitch
 import com.qingyou.swpu.ui.theme.appCardBase
 import com.qingyou.swpu.ui.theme.appPageBase
 import com.qingyou.swpu.ui.update.UpdateCenter
@@ -114,6 +141,130 @@ fun SettingsScreen(
     val app = QingYouApplication.deps(ctx)
     val scope = rememberCoroutineScope()
     var showProjectHomeConfirm by remember { mutableStateOf(false) }
+    var showCourseReminderDialog by remember { mutableStateOf(false) }
+    var reminderPrefs by remember { mutableStateOf(CourseReminderStore.loadPrefs(ctx)) }
+    var notificationsAllowed by remember { mutableStateOf(CourseReminderNotifier.areNotificationsEnabled(ctx)) }
+    var liveUpdatesAllowed by remember { mutableStateOf(CourseReminderNotifier.canPostPromotedNotifications(ctx)) }
+    var exactAlarmAllowed by remember { mutableStateOf(CourseReminderNotifier.canScheduleExactAlarms(ctx)) }
+    var permissionDeniedHint by remember { mutableStateOf(false) }
+    var pendingPermissionAction by remember { mutableStateOf<String?>(null) }
+
+    fun refreshReminderStatus() {
+        reminderPrefs = CourseReminderStore.loadPrefs(ctx)
+        notificationsAllowed = CourseReminderNotifier.areNotificationsEnabled(ctx)
+        liveUpdatesAllowed = CourseReminderNotifier.canPostPromotedNotifications(ctx)
+        exactAlarmAllowed = CourseReminderNotifier.canScheduleExactAlarms(ctx)
+        if (notificationsAllowed) permissionDeniedHint = false
+    }
+
+    DisposableEffect(ctx) {
+        val owner = ctx.findLifecycleOwner()
+        if (owner == null) {
+            onDispose { }
+        } else {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    refreshReminderStatus()
+                    if (reminderPrefs.enabled && notificationsAllowed) {
+                        CourseReminderCoordinator.triggerRefresh(ctx)
+                    }
+                }
+            }
+            owner.lifecycle.addObserver(observer)
+            onDispose { owner.lifecycle.removeObserver(observer) }
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val action = pendingPermissionAction
+        pendingPermissionAction = null
+        notificationsAllowed = CourseReminderNotifier.areNotificationsEnabled(ctx)
+        if (granted) {
+            permissionDeniedHint = false
+            when (action) {
+                "enable" -> {
+                    val updated = reminderPrefs.copy(enabled = true)
+                    reminderPrefs = updated
+                    CourseReminderCoordinator.updatePrefsAndRefresh(ctx, updated)
+                }
+                "test" -> {
+                    val sent = CourseReminderNotifier.postTestReminder(ctx, reminderPrefs)
+                    Toast.makeText(
+                        ctx,
+                        if (sent) "已发送 60 秒本地测试提醒" else "系统通知未开启，无法发送测试提醒",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+        } else {
+            permissionDeniedHint = true
+            if (action == "enable") {
+                CourseReminderCoordinator.disableAndCancel(ctx)
+                reminderPrefs = CourseReminderStore.loadPrefs(ctx)
+            }
+            Toast.makeText(ctx, "未授予通知权限，可在系统通知设置中开启", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val onToggleCourseReminder: (Boolean) -> Unit = { targetEnabled ->
+        if (!targetEnabled) {
+            CourseReminderCoordinator.disableAndCancel(ctx)
+            reminderPrefs = CourseReminderStore.loadPrefs(ctx)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !CourseReminderNotifier.hasPostNotificationsPermission(ctx)
+        ) {
+            pendingPermissionAction = "enable"
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else if (!CourseReminderNotifier.areNotificationsEnabled(ctx)) {
+            notificationsAllowed = false
+            permissionDeniedHint = true
+            Toast.makeText(ctx, "系统通知已被关闭，请先在系统通知设置中开启", Toast.LENGTH_SHORT).show()
+        } else {
+            permissionDeniedHint = false
+            notificationsAllowed = true
+            val updated = reminderPrefs.copy(enabled = true)
+            reminderPrefs = updated
+            CourseReminderCoordinator.updatePrefsAndRefresh(ctx, updated)
+        }
+    }
+
+    val onUpdateReminderPrefs: (CourseReminderPrefs) -> Unit = { updated ->
+        reminderPrefs = updated
+        CourseReminderCoordinator.updatePrefsAndRefresh(ctx, updated)
+    }
+
+    val onSendTestReminder: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !CourseReminderNotifier.hasPostNotificationsPermission(ctx)
+        ) {
+            pendingPermissionAction = "test"
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else if (!CourseReminderNotifier.areNotificationsEnabled(ctx)) {
+            notificationsAllowed = false
+            permissionDeniedHint = true
+            Toast.makeText(ctx, "系统通知未开启，无法发送测试提醒", Toast.LENGTH_SHORT).show()
+        } else {
+            val sent = CourseReminderNotifier.postTestReminder(ctx, reminderPrefs)
+            Toast.makeText(
+                ctx,
+                if (sent) "已发送 60 秒本地测试提醒" else "系统通知未开启，无法发送测试提醒",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
+    val onOpenCourseReminder: () -> Unit = {
+        refreshReminderStatus()
+        showCourseReminderDialog = true
+    }
+
+    val courseReminderSummary = when {
+        !reminderPrefs.enabled -> "已关闭（本地课表实时倒计时）"
+        !notificationsAllowed -> "已开启 · 需要通知权限"
+        else -> "已开启 · 课前 ${reminderPrefs.normalizedLeadMinutes} 分钟"
+    }
     // 彩蛋：连点「轻柚」5 次切换开屏摇一摇广告；两次点击间隔超过 1.5 秒重新计数
     var brandClicks by remember { mutableIntStateOf(0) }
     var brandLastClick by remember { mutableLongStateOf(0L) }
@@ -169,6 +320,19 @@ fun SettingsScreen(
                             visible = showProjectHomeConfirm,
                             onDismiss = { showProjectHomeConfirm = false },
                         )
+                        CourseReminderSettingsDialog(
+                            ctx = ctx,
+                            visible = showCourseReminderDialog,
+                            prefs = reminderPrefs,
+                            notificationsAllowed = notificationsAllowed,
+                            permissionDeniedHint = permissionDeniedHint,
+                            liveUpdatesAllowed = liveUpdatesAllowed,
+                            exactAlarmAllowed = exactAlarmAllowed,
+                            onToggleEnabled = onToggleCourseReminder,
+                            onUpdatePrefs = onUpdateReminderPrefs,
+                            onSendTest = onSendTestReminder,
+                            onDismiss = { showCourseReminderDialog = false },
+                        )
                     },
                 ) {
                     SettingsHome(
@@ -177,6 +341,8 @@ fun SettingsScreen(
                         selectedKey = detailKey,
                         onOpenAccount = { detailKey = "account" },
                         onOpenFeature = { detailKey = "feature" },
+                        courseReminderSummary = courseReminderSummary,
+                        onOpenCourseReminder = onOpenCourseReminder,
                         onOpenPersonalization = { detailKey = "personalization" },
                         onBrandClick = onBrandClick,
                         projectHomeUrl = homeUrl,
@@ -240,6 +406,19 @@ fun SettingsScreen(
                         visible = showProjectHomeConfirm,
                         onDismiss = { showProjectHomeConfirm = false },
                     )
+                    CourseReminderSettingsDialog(
+                        ctx = ctx,
+                        visible = showCourseReminderDialog,
+                        prefs = reminderPrefs,
+                        notificationsAllowed = notificationsAllowed,
+                        permissionDeniedHint = permissionDeniedHint,
+                        liveUpdatesAllowed = liveUpdatesAllowed,
+                        exactAlarmAllowed = exactAlarmAllowed,
+                        onToggleEnabled = onToggleCourseReminder,
+                        onUpdatePrefs = onUpdateReminderPrefs,
+                        onSendTest = onSendTestReminder,
+                        onDismiss = { showCourseReminderDialog = false },
+                    )
                 },
             ) {
                 SettingsHome(
@@ -248,6 +427,8 @@ fun SettingsScreen(
                     selectedKey = null,
                     onOpenAccount = { sub = "account" },
                     onOpenFeature = { sub = "feature" },
+                    courseReminderSummary = courseReminderSummary,
+                    onOpenCourseReminder = onOpenCourseReminder,
                     onOpenPersonalization = { sub = "personalization" },
                     onBrandClick = onBrandClick,
                     projectHomeUrl = homeUrl,
@@ -328,6 +509,8 @@ private fun SettingsHome(
     selectedKey: String?,
     onOpenAccount: () -> Unit,
     onOpenFeature: () -> Unit,
+    courseReminderSummary: String,
+    onOpenCourseReminder: () -> Unit,
     onOpenPersonalization: () -> Unit,
     onBrandClick: () -> Unit,
     projectHomeUrl: String?,
@@ -355,6 +538,13 @@ private fun SettingsHome(
                 accent = SettingsAccents.Green,
                 selected = selectedKey == "feature",
                 onClick = onOpenFeature,
+            )
+            SettingsMiuixRow(
+                title = "实时课况",
+                summary = courseReminderSummary,
+                icon = MiuixIcons.Symbol.Tune.toImageVector(),
+                accent = SettingsAccents.Orange,
+                onClick = onOpenCourseReminder,
             )
             SettingsMiuixRow(
                 title = "个性化（Beta）",
@@ -554,4 +744,440 @@ internal fun SettingsRow(
 fun Context.copyToClipboard(label: String, text: String) {
     val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     cm.setPrimaryClip(ClipData.newPlainText(label, text))
+}
+
+private tailrec fun Context.findLifecycleOwner(): LifecycleOwner? = when (this) {
+    is LifecycleOwner -> this
+    is ContextWrapper -> baseContext.findLifecycleOwner()
+    else -> null
+}
+
+/** 实时课况可滚动设置对话框：开关、提前量、分阶段控制、锁屏隐私、Live Updates、精确闹钟与 60 秒本地测试。 */
+@Composable
+private fun CourseReminderSettingsDialog(
+    ctx: Context,
+    visible: Boolean,
+    prefs: CourseReminderPrefs,
+    notificationsAllowed: Boolean,
+    permissionDeniedHint: Boolean,
+    liveUpdatesAllowed: Boolean,
+    exactAlarmAllowed: Boolean,
+    onToggleEnabled: (Boolean) -> Unit,
+    onUpdatePrefs: (CourseReminderPrefs) -> Unit,
+    onSendTest: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val isLight = !isSystemInDarkTheme()
+    val switchBackdrop = if (isLight) Color(0xFFFAFAFA) else Color(0xFF121212)
+    val textPrimary = if (isLight) Color(0xFF111111) else Color(0xFFF5F5F5)
+    val textSecondary = textPrimary.copy(alpha = 0.65f)
+    val dividerColor = textPrimary.copy(alpha = 0.10f)
+    val accent = MaterialTheme.colorScheme.primary
+    val committedLeadMinutes = prefs.normalizedLeadMinutes
+    var draftLeadMinutes by remember(visible, committedLeadMinutes) {
+        mutableIntStateOf(committedLeadMinutes)
+    }
+    var lastPersistedLeadMinutes by remember(visible, committedLeadMinutes) {
+        mutableIntStateOf(committedLeadMinutes)
+    }
+
+    fun commitLeadMinutes(target: Int) {
+        val clamped = target.coerceIn(
+            CourseReminderPrefs.MIN_LEAD_MINUTES,
+            CourseReminderPrefs.MAX_LEAD_MINUTES,
+        )
+        draftLeadMinutes = clamped
+        if (clamped != lastPersistedLeadMinutes) {
+            lastPersistedLeadMinutes = clamped
+            onUpdatePrefs(prefs.copy(leadMinutes = clamped))
+        }
+    }
+
+    GlassDialog(
+        visible = visible,
+        onDismissRequest = onDismiss,
+        title = "实时课况",
+        textMaxHeight = 460.dp,
+        confirmText = "完成",
+        onConfirm = onDismiss,
+        text = {
+            ReminderSwitchRow(
+                title = "启用实时课况",
+                subtitle = "仅依据本机缓存课表展示常驻倒计时，无联网与后台轮询；关闭后立即取消全部闹钟与通知",
+                checked = prefs.enabled,
+                switchBackdrop = switchBackdrop,
+                titleColor = textPrimary,
+                subtitleColor = textSecondary,
+                onCheckedChange = onToggleEnabled,
+            )
+
+            if (permissionDeniedHint || (prefs.enabled && !notificationsAllowed)) {
+                Spacer(Modifier.height(8.dp))
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.error.copy(alpha = 0.12f))
+                        .padding(12.dp),
+                ) {
+                    Text(
+                        "未获得系统通知权限，实时课况无法展示。请前往系统通知设置允许本应用发送通知。",
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    ReminderActionChip(
+                        label = "前往系统通知设置",
+                        tint = MaterialTheme.colorScheme.error,
+                        onClick = { CourseReminderNotifier.openAppNotificationSettings(ctx) },
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(thickness = 0.6.dp, color = dividerColor)
+            Spacer(Modifier.height(10.dp))
+
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "课前提醒提前量",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = textPrimary,
+                )
+                Text(
+                    "${draftLeadMinutes} 分钟",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accent,
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "仅对每段连堂首节生效，相邻短课间不重复发送课前提醒",
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                color = textSecondary,
+            )
+            Spacer(Modifier.height(6.dp))
+            val canDecreaseLead = draftLeadMinutes > CourseReminderPrefs.MIN_LEAD_MINUTES
+            val canIncreaseLead = draftLeadMinutes < CourseReminderPrefs.MAX_LEAD_MINUTES
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ReminderStepButton(
+                    icon = Icons.Outlined.Remove,
+                    contentDescription = "减少课前提醒提前量 1 分钟",
+                    clickLabel = "减少 1 分钟",
+                    enabled = canDecreaseLead,
+                    tint = textPrimary,
+                    onClick = { commitLeadMinutes(draftLeadMinutes - 1) },
+                )
+                Slider(
+                    value = draftLeadMinutes.toFloat(),
+                    onValueChange = { raw ->
+                        draftLeadMinutes = raw.roundToInt().coerceIn(
+                            CourseReminderPrefs.MIN_LEAD_MINUTES,
+                            CourseReminderPrefs.MAX_LEAD_MINUTES,
+                        )
+                    },
+                    onValueChangeFinished = { commitLeadMinutes(draftLeadMinutes) },
+                    valueRange = CourseReminderPrefs.MIN_LEAD_MINUTES.toFloat()..CourseReminderPrefs.MAX_LEAD_MINUTES.toFloat(),
+                    colors = SliderDefaults.colors(
+                        thumbColor = accent,
+                        activeTrackColor = accent,
+                        inactiveTrackColor = textPrimary.copy(alpha = 0.14f),
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics {
+                            contentDescription = "课前提醒提前量滑块"
+                            stateDescription = "${draftLeadMinutes} 分钟"
+                        },
+                )
+                ReminderStepButton(
+                    icon = Icons.Outlined.Add,
+                    contentDescription = "增加课前提醒提前量 1 分钟",
+                    clickLabel = "增加 1 分钟",
+                    enabled = canIncreaseLead,
+                    tint = textPrimary,
+                    onClick = { commitLeadMinutes(draftLeadMinutes + 1) },
+                )
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 44.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    "${CourseReminderPrefs.MIN_LEAD_MINUTES} 分钟",
+                    fontSize = 11.sp,
+                    color = textSecondary,
+                )
+                Text(
+                    "${CourseReminderPrefs.MAX_LEAD_MINUTES} 分钟",
+                    fontSize = 11.sp,
+                    color = textSecondary,
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider(thickness = 0.6.dp, color = dividerColor)
+            Spacer(Modifier.height(10.dp))
+
+            Text(
+                "提醒阶段",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = textPrimary,
+            )
+            Spacer(Modifier.height(6.dp))
+            ReminderSwitchRow(
+                title = "课前准备",
+                subtitle = "首节课前或长间隔后的课前倒计时",
+                checked = prefs.notifyPreClass,
+                switchBackdrop = switchBackdrop,
+                titleColor = textPrimary,
+                subtitleColor = textSecondary,
+                onCheckedChange = { onUpdatePrefs(prefs.copy(notifyPreClass = it)) },
+            )
+            Spacer(Modifier.height(6.dp))
+            ReminderSwitchRow(
+                title = "上课中",
+                subtitle = "逐节显示当前课程、地点与下课倒计时",
+                checked = prefs.notifyInClass,
+                switchBackdrop = switchBackdrop,
+                titleColor = textPrimary,
+                subtitleColor = textSecondary,
+                onCheckedChange = { onUpdatePrefs(prefs.copy(notifyInClass = it)) },
+            )
+            Spacer(Modifier.height(6.dp))
+            ReminderSwitchRow(
+                title = "短课间（≤20 分钟）",
+                subtitle = "课间倒计时并提示下节课程与教室；长间隔保持静默",
+                checked = prefs.notifyBreak,
+                switchBackdrop = switchBackdrop,
+                titleColor = textPrimary,
+                subtitleColor = textSecondary,
+                onCheckedChange = { onUpdatePrefs(prefs.copy(notifyBreak = it)) },
+            )
+
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(thickness = 0.6.dp, color = dividerColor)
+            Spacer(Modifier.height(10.dp))
+
+            ReminderSwitchRow(
+                title = "锁屏隐藏课程详情",
+                subtitle = "默认开启：锁屏仅显示通用课况，隐藏课程名称与教室",
+                checked = prefs.redactOnLockScreen,
+                switchBackdrop = switchBackdrop,
+                titleColor = textPrimary,
+                subtitleColor = textSecondary,
+                onCheckedChange = { onUpdatePrefs(prefs.copy(redactOnLockScreen = it)) },
+            )
+
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(thickness = 0.6.dp, color = dividerColor)
+            Spacer(Modifier.height(10.dp))
+
+            val liveSupported = CourseReminderNotifier.isLiveUpdateSupported()
+            val liveStatusText = when {
+                !liveSupported -> "当前系统低于 Android 16，将自动使用标准常驻通知"
+                liveUpdatesAllowed -> "Android 16 实时更新已授权，开启后将优先请求系统实时更新展示"
+                else -> "Android 16 实时更新尚未授权，开启后在未授权时自动回退标准常驻通知"
+            }
+            ReminderSwitchRow(
+                title = "系统实时更新（Live Updates）",
+                subtitle = liveStatusText,
+                checked = prefs.preferPromotedLiveUpdate,
+                switchBackdrop = switchBackdrop,
+                titleColor = textPrimary,
+                subtitleColor = textSecondary,
+                onCheckedChange = { onUpdatePrefs(prefs.copy(preferPromotedLiveUpdate = it)) },
+            )
+            if (liveSupported && !liveUpdatesAllowed) {
+                Spacer(Modifier.height(6.dp))
+                ReminderActionChip(
+                    label = "前往实时更新设置",
+                    tint = accent,
+                    onClick = { CourseReminderNotifier.openLiveUpdateSettings(ctx) },
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(thickness = 0.6.dp, color = dividerColor)
+            Spacer(Modifier.height(10.dp))
+
+            val exactStatusText = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (exactAlarmAllowed) {
+                    "系统精确闹钟已授权；关闭时使用省电定时，熄屏或省电模式下可能存在数分钟延迟"
+                } else {
+                    "默认使用省电定时（熄屏或省电模式下可能延迟数分钟）；尚未授予精确闹钟权限，开启后将自动回退省电定时"
+                }
+            } else {
+                "关闭时使用省电定时，熄屏或省电模式下可能延迟数分钟；开启后使用系统精确定时"
+            }
+            ReminderSwitchRow(
+                title = "精确定时提醒（可选）",
+                subtitle = exactStatusText,
+                checked = prefs.useExactAlarm,
+                switchBackdrop = switchBackdrop,
+                titleColor = textPrimary,
+                subtitleColor = textSecondary,
+                onCheckedChange = { onUpdatePrefs(prefs.copy(useExactAlarm = it)) },
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !exactAlarmAllowed) {
+                Spacer(Modifier.height(6.dp))
+                ReminderActionChip(
+                    label = "前往精确闹钟设置",
+                    tint = accent,
+                    onClick = { CourseReminderNotifier.openExactAlarmSettings(ctx) },
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider(thickness = 0.6.dp, color = dividerColor)
+            Spacer(Modifier.height(10.dp))
+
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ReminderActionChip(
+                    label = "通知渠道设置",
+                    tint = textPrimary,
+                    modifier = Modifier.weight(1f),
+                    onClick = { CourseReminderNotifier.openChannelSettings(ctx) },
+                )
+                ReminderActionChip(
+                    label = "系统通知设置",
+                    tint = textPrimary,
+                    modifier = Modifier.weight(1f),
+                    onClick = { CourseReminderNotifier.openAppNotificationSettings(ctx) },
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            ReminderActionChip(
+                label = "发送 60 秒本地测试提醒",
+                tint = accent,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onSendTest,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "测试提醒使用独立通知 ID 并遵循锁屏隐私设置，不会触发或改动课程定时。",
+                fontSize = 11.5.sp,
+                lineHeight = 15.sp,
+                color = textSecondary,
+            )
+        },
+    )
+}
+
+@Composable
+private fun ReminderSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    switchBackdrop: Color,
+    titleColor: Color,
+    subtitleColor: Color,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = titleColor,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                subtitle,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                color = subtitleColor,
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        LiquidGlassSwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            backdropColor = switchBackdrop,
+        )
+    }
+}
+
+@Composable
+private fun ReminderStepButton(
+    icon: ImageVector,
+    contentDescription: String,
+    clickLabel: String,
+    enabled: Boolean,
+    tint: Color,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier
+            .size(36.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(tint.copy(alpha = if (enabled) 0.10f else 0.04f))
+            .border(
+                0.6.dp,
+                tint.copy(alpha = if (enabled) 0.22f else 0.08f),
+                RoundedCornerShape(10.dp),
+            )
+            .semantics { this.contentDescription = contentDescription }
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                onClickLabel = clickLabel,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+            tint = tint.copy(alpha = if (enabled) 1f else 0.30f),
+        )
+    }
+}
+
+@Composable
+private fun ReminderActionChip(
+    label: String,
+    tint: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(tint.copy(alpha = 0.10f))
+            .border(0.6.dp, tint.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = tint,
+        )
+    }
 }

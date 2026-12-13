@@ -48,12 +48,13 @@ class SessionCookieStore(private val context: Context) : CookieJar {
         loadPersisted()
     }
 
+    @Synchronized
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
         if (cookies.isEmpty()) return
         val store = map.computeIfAbsent(url.host) { CopyOnWriteArrayList() }
         val now = System.currentTimeMillis()
         for (c in cookies) {
-            store.removeAll { it.name == c.name }
+            store.removeAll { it.name == c.name && it.path == c.path && it.domain == c.domain }
             if (c.expiresAt > now && c.value.isNotEmpty()) {
                 store.add(c)
             }
@@ -62,13 +63,15 @@ class SessionCookieStore(private val context: Context) : CookieJar {
         persist()
     }
 
+    @Synchronized
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
         val store = map[url.host] ?: return emptyList()
         val now = System.currentTimeMillis()
-        return store.filter { it.expiresAt > now && it.matches(url) }
+        return store.filter { it.expiresAt > now && it.matches(url) }.sortedByDescending { it.path.length }
     }
 
     /** 将 WebView 登录成功后拿到的 Cookie 头写入加密存储。 */
+    @Synchronized
     fun importFromWebViewCookieHeader(host: String, cookieHeader: String?) {
         if (cookieHeader.isNullOrBlank()) return
         val store = map.computeIfAbsent(host) { CopyOnWriteArrayList() }
@@ -95,6 +98,7 @@ class SessionCookieStore(private val context: Context) : CookieJar {
     }
 
     /** 本机是否存有未过期的教务会话 Cookie。 */
+    @Synchronized
     fun hasSession(host: String = WiseduSwpuClient.DEFAULT_HOST): Boolean {
         val store = map[host] ?: return false
         val now = System.currentTimeMillis()
@@ -102,6 +106,7 @@ class SessionCookieStore(private val context: Context) : CookieJar {
     }
 
     /** 清空本机保存的会话 Cookie 及 WebView 内残留的登录状态。 */
+    @Synchronized
     fun clearAll() {
         map.clear()
         runCatching {

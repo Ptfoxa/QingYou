@@ -10,6 +10,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import com.qingyou.swpu.notification.CourseReminderCoordinator
 import com.qingyou.swpu.ui.AppRoot
 import com.qingyou.swpu.ui.theme.QingYouAppTheme
 
@@ -51,5 +52,10 @@ class MainActivity : ComponentActivity() {
                 AppRoot()
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        CourseReminderCoordinator.triggerRefresh(applicationContext)
     }
 }

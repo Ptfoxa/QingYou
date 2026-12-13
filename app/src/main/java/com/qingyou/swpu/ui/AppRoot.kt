@@ -17,6 +17,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -28,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.qingyou.swpu.QingYouApplication
 import com.qingyou.swpu.data.cache.EmptyClassroomCache
+import com.qingyou.swpu.notification.CourseReminderCoordinator
 import com.qingyou.swpu.ui.exams.ExamPageCache
 import com.qingyou.swpu.CrashGuard
 import com.qingyou.swpu.ui.glass.GlassDialog
@@ -36,12 +41,18 @@ import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
 import com.qingyou.swpu.ui.schedule.SchedulePageCache
 import com.qingyou.swpu.ui.splash.SplashAdOverlay
 import com.qingyou.swpu.ui.sync.DailySync
+import com.qingyou.swpu.ui.tools.CountdownRepository
 import com.qingyou.swpu.ui.login.LoginScreen
 import com.qingyou.swpu.ui.update.UpdateCenter
 import com.qingyou.swpu.ui.update.UpdateDialogHost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+// Only accessed on Main. Activity recreation must also wait for the previous account's cleanup.
+private var pendingLogout: Job? = null
 
 /**
  * 应用根：启动恢复会话 → 登录页或课表页。
@@ -67,6 +78,7 @@ fun AppRoot() {
     var openSettingsRequest by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
+        pendingLogout?.join()
         val cache = app.cache
         val freshToday = cache.hasFreshCacheToday()
         restoringHint = if (freshToday) "正在加载本地课表…" else "今日首次打开，正在获取最新数据…"
@@ -74,11 +86,26 @@ fun AppRoot() {
             when {
                 // 有本地课表/缓存先放进去看，同步在后台跑；断网/会话失效都不拦进门
                 freshToday || cache.hasAnyCache() -> true
-                app.cookieStore.hasSession() -> trySession(app)
-                else -> false
+                !app.cookieStore.hasSession() -> false
+                DailySync.isQuietHours() -> {
+                    reloginHint = "本机暂无课表缓存，夜间暂停自动校验。请在 06:00 后重新打开轻柚。"
+                    false
+                }
+                else -> trySession(app)
             }
         }.getOrDefault(false)
         restoring = false
+    }
+
+    if (loggedIn) {
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        DisposableEffect(lifecycle, app) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) DailySync.resumeIfDeferred(app)
+            }
+            lifecycle.addObserver(observer)
+            onDispose { lifecycle.removeObserver(observer) }
+        }
     }
 
     // 上次崩溃日志展示（远程无 adb：用户截图即可反馈）
@@ -127,23 +154,34 @@ fun AppRoot() {
                     // 退出登录：彻底清除本机加密会话 Cookie、本地课表/考试/成绩缓存与页面状态
                     SessionGuard.clear()
                     DailySync.cancel()
-                    CoroutineScope(Dispatchers.IO).launch {
-                        app.electricityClient.clearCache()
-                        runCatching { app.client.logout() }
-                        runCatching { app.cache.clear() }
-                    }
+                    CourseReminderCoordinator.disableAndCancel(app)
+                    restoringHint = "正在退出并清理本地数据…"
+                    restoring = true
                     EmptyClassroomCache.clear(app.cacheDir)
-                    app.cookieStore.clearAll()
                     SchedulePageCache.reset()
                     ExamPageCache.reset()
                     loggedIn = false
+                    pendingLogout = CoroutineScope(Dispatchers.Main).launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                runCatching { app.electricityClient.clearCache() }
+                                CountdownRepository.resetAfterLogout()
+                                runCatching { app.cache.clear() }
+                                runCatching { app.client.logout() }
+                            }
+                        } finally {
+                            app.cookieStore.clearAll()
+                            restoring = false
+                            pendingLogout = null
+                        }
+                    }
                 },
                 onRelogin = {
                     // 会话失效：不动本地缓存，只把用户送回登录页刷新会话
                     SessionGuard.clear()
                     DailySync.cancel()
                     SchedulePageCache.errorState.value = null
-                    reloginHint = "教务平台不支持多设备同时在线，若在其他设备登录会顶掉本机状态，请重新登录"
+                    reloginHint = "教务平台要求重新验证身份，请登录后继续同步。已缓存的数据仍保留在本机。"
                     loggedIn = false
                 },
                 openSettingsRequest = openSettingsRequest,

@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import com.qingyou.swpu.data.model.Course
 import com.qingyou.swpu.data.model.WeekDates
 import com.qingyou.swpu.data.model.kDefaultSectionTimes
+import com.qingyou.swpu.notification.CourseReminderCoordinator
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -86,6 +87,8 @@ object WidgetPusher {
         holidayAdjust: Boolean = false,
     ) {
         try {
+            // 即使未添加桌面小部件或课程列表为空，也触发本地实时课况重算（无网络请求）
+            CourseReminderCoordinator.triggerRefresh(context.applicationContext)
             if (courses.isEmpty()) return
             val prefs: SharedPreferences =
                 context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)

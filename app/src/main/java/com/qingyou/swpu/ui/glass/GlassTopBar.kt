@@ -56,6 +56,8 @@ fun GlassTopBar(
     titleTrailing: (@Composable () -> Unit)? = null,
     /** 右侧按钮距屏幕右缘的边距（默认 8dp；课表「更多」用 18dp，与系统相册的按钮位置对齐） */
     trailingEndPadding: Dp = 8.dp,
+    /** 标题行右侧为 trailing 槽预留的内容宽度（默认 48dp = 36dp 单按钮 + 12dp 间隙，保持其他页面布局不变） */
+    trailingReservedWidth: Dp = 48.dp,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val barBackdrop = rememberLayerBackdrop()
@@ -85,8 +87,8 @@ fun GlassTopBar(
                     .height(44.dp)
                     .padding(
                         start = titleStart,
-                        // 56 = 8dp 按钮边距 + 36dp 按钮 + 12dp 间隙；按钮外移时同步让位
-                        end = if (trailing != null) trailingEndPadding + 48.dp else 16.dp,
+                        // 默认 48 = 36dp 按钮 + 12dp 间隙；多按钮时由调用方显式扩大预留宽度
+                        end = if (trailing != null) trailingEndPadding + trailingReservedWidth else 16.dp,
                     ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

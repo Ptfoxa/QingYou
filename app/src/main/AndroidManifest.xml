@@ -11,6 +11,12 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- 交互触感：玻璃按钮/开关/切页/滑块的轻振动反馈 -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- 实时课况：Android 13+ 运行时通知权限（用户主动开启时申请） -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 实时课况：可选精确定时闹钟（默认使用省电定时，用户主动开启并授权后生效） -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- 实时课况：Android 16+ 可选系统实时更新（Live Updates）资格 -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <!-- 应用内更新：下载完成后调起系统安装器 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
@@ -83,6 +89,18 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/qingyou_widget" />
+        </receiver>
+        <!-- 本地实时课况提醒（非导出：仅接收系统受保护广播与本应用显式 PendingIntent） -->
+        <receiver
+            android:name=".notification.CourseReminderReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
         </receiver>
     </application>
 </manifest>

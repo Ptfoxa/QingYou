@@ -50,6 +50,9 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
 
+      - name: Run debug unit tests
+        run: ./gradlew --no-daemon testDebugUnitTest --stacktrace
+
       # release 走 R8 + 资源收缩，混淆与反射问题在编译阶段就暴露。
       # 仓库里没有 keystore，app/build.gradle.kts 让 release 回退到 debug 签名，
       # 所以这个产物只能拿来试装，不能当作正式发布物分发。

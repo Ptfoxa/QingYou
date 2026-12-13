@@ -13,8 +13,8 @@ android {
         applicationId = "com.qingyou.swpu"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.4.0"
         // 按用户偏好仅构建 arm64-v8a（真机目标）
         ndk {
             abiFilters.add("arm64-v8a")
@@ -40,6 +40,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".preview"
+        }
         release {
             // R8 裁剪 + 资源收缩：未裁剪时三个 dex 合计约 50MB，
             // dexopt 生成的 vdex 等比跟着膨胀（实测 49MB），是平板存储占用的主项。
@@ -54,6 +57,21 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+        create("preview") {
+            initWith(getByName("release"))
+            isDebuggable = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            applicationIdSuffix = ".preview"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+        }
+    }
+
+    sourceSets {
+        getByName("preview") {
+            res.srcDir("src/debug/res")
         }
     }
 
@@ -85,6 +103,17 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+}
+
+androidComponents {
+    listOf("debug", "preview").forEach { previewType ->
+        onVariants(selector().withBuildType(previewType)) { variant ->
+            variant.outputs.forEach { output ->
+                output.versionCode.set(7)
+                output.versionName.set("0.4.0-preview")
+            }
+        }
     }
 }
 

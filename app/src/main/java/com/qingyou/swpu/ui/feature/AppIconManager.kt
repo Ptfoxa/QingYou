@@ -3,6 +3,7 @@ package com.qingyou.swpu.ui.feature
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import com.qingyou.swpu.MainActivity
 import com.qingyou.swpu.R
 
 /** 可选桌面图标样式。 */
@@ -31,9 +32,15 @@ enum class AppIconStyle(
  */
 object AppIconManager {
 
+    private val aliasPackage: String =
+        MainActivity::class.java.name.substringBeforeLast('.')
+
+    private fun componentName(ctx: Context, style: AppIconStyle): ComponentName =
+        ComponentName(ctx.packageName, "$aliasPackage${style.aliasSuffix}")
+
     fun current(ctx: Context): AppIconStyle {
         val pm = ctx.packageManager
-        val animeComponent = ComponentName(ctx.packageName, "${ctx.packageName}${AppIconStyle.ANIME.aliasSuffix}")
+        val animeComponent = componentName(ctx, AppIconStyle.ANIME)
         return if (pm.getComponentEnabledSetting(animeComponent) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
             AppIconStyle.ANIME
         } else {
@@ -44,7 +51,7 @@ object AppIconManager {
     fun switchTo(ctx: Context, target: AppIconStyle) {
         val pm = ctx.packageManager
         // 先启用目标别名再禁用其他别名，确保桌面上任何时刻都有合法入口
-        val enableName = ComponentName(ctx.packageName, "${ctx.packageName}${target.aliasSuffix}")
+        val enableName = componentName(ctx, target)
         pm.setComponentEnabledSetting(
             enableName,
             PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
@@ -53,7 +60,7 @@ object AppIconManager {
         AppIconStyle.entries
             .filter { it != target }
             .forEach { other ->
-                val disableName = ComponentName(ctx.packageName, "${ctx.packageName}${other.aliasSuffix}")
+                val disableName = componentName(ctx, other)
                 pm.setComponentEnabledSetting(
                     disableName,
                     PackageManager.COMPONENT_ENABLED_STATE_DISABLED,

@@ -109,7 +109,7 @@ class WiseduSwpuClient(
 
     private fun tryVerifyEndpoint(path: String, valid: (JSONObject) -> Boolean): String? =
         try {
-            val json = getJson(path)
+            val json = parseJsonOrThrowExpired(requestRaw(baseUrl + path, verifying = true))
             if (valid(json)) null else "教务接口返回异常状态（code=${json.opt("code")}）"
         } catch (e: EduException) {
             e.message ?: "教务会话验证失败"
@@ -547,11 +547,13 @@ class WiseduSwpuClient(
     }
 
     override suspend fun logout() = withContext(Dispatchers.IO) {
-        runCatching {
+        if (!SessionPolicy.quiet()) runCatching {
             val req = Request.Builder()
                 .url("$baseUrl/jwapp/sys/jwauthapp/logout.do")
                 .build()
-            http.newCall(req).execute().close()
+            val call = http.newCall(req)
+            call.timeout().timeout(3, TimeUnit.SECONDS)
+            call.execute().close()
         }
         subAppMutex.withLock {
             initializedSubApps.clear()
@@ -564,16 +566,13 @@ class WiseduSwpuClient(
     private fun throwSessionExpired(): Nothing {
         initializedSubApps.clear()
         com.qingyou.swpu.ui.SessionGuard.notifyExpired()
-        throw EduException("教务系统登录已失效（可能已在其他设备登录），请重新登录", sessionExpired = true)
+        throw EduException("教务系统要求重新登录，请重新登录后再同步", sessionExpired = true)
     }
 
     private suspend fun ensureSubAppSession(appCode: String) {
         val already = subAppMutex.withLock { appCode in initializedSubApps }
         if (already) return
-        val html = requestRaw("$baseUrl/jwapp/sys/$appCode/*default/index.do")
-        if (looksLikeLoginPage(html)) {
-            throwSessionExpired()
-        }
+        requestRaw("$baseUrl/jwapp/sys/$appCode/*default/index.do")
         subAppMutex.withLock { initializedSubApps.add(appCode) }
     }
 
@@ -591,54 +590,47 @@ class WiseduSwpuClient(
             .header("X-Requested-With", "XMLHttpRequest")
             .header("Accept", "application/json, text/javascript, */*; q=0.01")
             .build()
-        val raw = executeRequest(req)
+        val raw = executeRequest(req, verifying = false)
         return parseJsonOrThrowExpired(raw)
     }
 
-    private fun requestRaw(url: String): String {
+    private fun requestRaw(url: String, verifying: Boolean = false): String {
         val req = Request.Builder()
             .url(url)
             .header("Accept", "application/json, text/html, */*")
             .build()
-        return executeRequest(req)
+        return executeRequest(req, verifying)
     }
 
-    private fun executeRequest(req: Request): String {
+    private fun executeRequest(req: Request, verifying: Boolean): String {
+        // A user completing WebView login may verify it. All data refresh paths share the night gate.
+        if (!verifying && SessionPolicy.quiet()) throw EduException(SessionPolicy.NIGHT)
         http.newCall(req).execute().use { resp ->
-            val finalUrl = resp.request.url.toString()
-            if (finalUrl.contains("jwauthapp/login") || finalUrl.contains("sso.swpu.edu.cn")) {
-                throwSessionExpired()
+            val url = resp.request.url
+            val body = if (resp.code >= 500 || resp.code == 429) "" else resp.body.string()
+            when (SessionPolicy.response(resp.code, url.host, url.encodedPath, body)) {
+                SessionPolicy.Result.EXPIRED -> throwSessionExpired()
+                SessionPolicy.Result.UNAVAILABLE -> throw EduException(SessionPolicy.UNAVAILABLE)
+                SessionPolicy.Result.PASS -> Unit
             }
-            if (resp.code == 401 || resp.code == 403) {
-                throwSessionExpired()
-            }
-            if (!resp.isSuccessful) {
-                throw EduException("教务系统返回错误（HTTP ${resp.code}）")
-            }
-            return resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw EduException("教务系统返回错误（HTTP ${resp.code}）")
+            return body
         }
     }
 
     private fun parseJsonOrThrowExpired(raw: String): JSONObject {
         val trimmed = raw.trimStart()
-        if (trimmed.startsWith("<")) {
-            if (looksLikeLoginPage(trimmed)) {
-                throwSessionExpired()
-            }
-            throw EduException("教务系统返回了异常页面")
-        }
-        return try {
+        if (trimmed.startsWith("<")) throw EduException(SessionPolicy.UNAVAILABLE)
+        val json = try {
             JSONObject(trimmed)
         } catch (_: Exception) {
             throw EduException("教务数据格式异常")
         }
+        if (!isApiSuccess(json) && SessionPolicy.apiExpired(json.optString("code"), json.optString("msg"))) {
+            throwSessionExpired()
+        }
+        return json
     }
-
-    private fun looksLikeLoginPage(body: String): Boolean =
-        body.contains("jwauthapp") ||
-            body.contains("login-index.do") ||
-            body.contains("账号登录") ||
-            body.contains("统一身份认证")
 
     private fun isApiSuccess(json: JSONObject): Boolean {
         val code = json.opt("code")?.toString() ?: return true
@@ -647,19 +639,7 @@ class WiseduSwpuClient(
 
     private fun ensureApiSuccess(json: JSONObject, fallbackMsg: String) {
         if (!isApiSuccess(json)) {
-            val code = json.opt("code")?.toString().orEmpty()
-            val msg = cleanText(json.optString("msg", "")).ifEmpty { fallbackMsg }
-            if (
-                code == "401" ||
-                code == "403" ||
-                msg.contains("未登录") ||
-                msg.contains("登录超时") ||
-                msg.contains("会话") ||
-                msg.contains("重新登录")
-            ) {
-                throwSessionExpired()
-            }
-            throw EduException(msg)
+            throw EduException(cleanText(json.optString("msg", "")).ifEmpty { fallbackMsg })
         }
     }
 

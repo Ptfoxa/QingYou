@@ -1,6 +1,13 @@
 package com.qingyou.swpu.ui.schedule
 
+import android.content.Context
+import android.content.ContextWrapper
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -15,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
@@ -50,10 +58,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.findViewTreeLifecycleOwner
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.effects.lens
+import com.kyant.backdrop.effects.vibrancy
+import com.kyant.backdrop.shadow.Shadow
+import com.kyant.shapes.Capsule
+import com.kyant.shapes.RoundedCornerStyle
 import com.qingyou.swpu.QingYouApplication
 import com.qingyou.swpu.data.color.ensureCourseColorIndex
 import com.qingyou.swpu.data.model.skipKey
@@ -61,6 +86,7 @@ import com.qingyou.swpu.ui.glass.GlassTopBar
 import com.qingyou.swpu.ui.glass.LocalAppBackdrop
 import com.qingyou.swpu.ui.glass.LocalDialogBackdrop
 import com.qingyou.swpu.ui.glass.LocalPageBackgroundBackdrop
+import com.qingyou.swpu.ui.glass.LocalTopBarBackdrop
 import com.qingyou.swpu.ui.glass.LocalTopBarTitleAlphaValue
 import com.qingyou.swpu.ui.glass.KyantMiuixBackdrop
 import top.yukonga.miuix.kmp.glass.GlassIconButton as MiuixGlassIconButton
@@ -92,6 +118,7 @@ import com.qingyou.swpu.ui.glass.GlassDialog
 import com.qingyou.swpu.ui.glass.Haptics
 import com.qingyou.swpu.ui.glass.LiquidSlider
 import com.qingyou.swpu.ui.theme.schedulePageBase
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -219,15 +246,52 @@ fun ScheduleScreen(
     val quickWeekActive by SchedulePageCache.quickWeekActiveState
     val pagerState = rememberPagerState(pageCount = { weekCount + 1 }, initialPage = 1)
     val currentPage = pagerState.currentPage // 0=全部，1..N=周
-    val thisWeek = weekDates?.weekOf(LocalDate.now())?.coerceIn(1, weekCount)
+    // 学校时区（Asia/Shanghai）当天日期：前台恢复与本地零点刷新，仅更新目标周判定，不强制移动当前浏览页
+    var schoolToday by remember { mutableStateOf(currentSchoolDate()) }
+    val hostView = LocalView.current
+    DisposableEffect(ctx, hostView) {
+        val owner = hostView.findViewTreeLifecycleOwner() ?: ctx.findLifecycleOwner()
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                schoolToday = currentSchoolDate()
+            }
+        }
+        owner?.lifecycle?.addObserver(observer)
+        onDispose {
+            owner?.lifecycle?.removeObserver(observer)
+        }
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(millisUntilNextSchoolMidnight() + 50L)
+            schoolToday = currentSchoolDate()
+        }
+    }
+    val backToCurrentWeek = computeBackToCurrentWeekState(
+        selectedSemester = selected,
+        weekDates = weekDates,
+        currentPage = currentPage,
+        today = schoolToday,
+    )
+    val thisWeek = backToCurrentWeek.targetWeek
+    var backToWeekJob by remember { mutableStateOf<Job?>(null) }
+    fun animateBackToCurrentWeek(withHaptic: Boolean) {
+        val target = backToCurrentWeek.targetWeek ?: return
+        if (pagerState.currentPage == target) return
+        if (backToWeekJob?.isActive == true) return
+        if (withHaptic) Haptics.tap()
+        backToWeekJob = scope.launch {
+            pagerState.animateScrollToPage(target)
+        }
+    }
     // 返回手势优先回本周课表（再次返回才交给外层：切 tab / 退出）；
     // 对话框与二级页浮层打开时让位，避免在浮层背后偷偷翻周
     val host = LocalPageHost.current
     BackHandler(
-        enabled = thisWeek != null && currentPage != thisWeek &&
+        enabled = backToCurrentWeek.visible &&
             !host.dialogActive && !LocalHostSuppressed.current,
     ) {
-        scope.launch { pagerState.animateScrollToPage(thisWeek!!) }
+        animateBackToCurrentWeek(withHaptic = false)
     }
 
     // 定位当周：跳转不能写在取数分支里——冷启动预热（MainActivity）、缓存秒开、
@@ -305,12 +369,6 @@ fun ScheduleScreen(
             val w = async { app.client.fetchWeekDates(sem) }
             r.await() to w.await()
         }
-        // 诊断：教务实际返回的课表内容（课程数 + 全部课名，用于远程定位数据问题）
-        android.util.Log.d(
-            "ScheduleDiag",
-            "fetchSchedule(${sem.label}) -> ${result.courses.size} 门: " +
-                result.courses.joinToString("/") { "${it.name}(周${it.dayOfWeek}第${it.sections.firstOrNull()}节)" },
-        )
         // 周次日期取失败/页面标着别的学期时沿用同学期上一份缓存：
         // 一次请求抖动不能把开学日抹掉（小部件与自动定位都靠它）
         val matchWd = wd.usableFor(sem, Semester.pickPreferred(SchedulePageCache.semestersState.value))
@@ -531,7 +589,7 @@ fun ScheduleScreen(
             text = {
                 val caption = MaterialTheme.colorScheme.onSurfaceVariant
                 val week = pendingWeekF.roundToInt().coerceIn(1, weekCount)
-                val currentWeek = weekDates?.weekOf(LocalDate.now())
+                val currentWeek = thisWeek
                 Text(
                     "周次 · 第 $week 周" + if (week == currentWeek) "（当前周）" else "",
                     fontSize = 12.sp,
@@ -653,6 +711,17 @@ fun ScheduleScreen(
             ) {
                 // 页内常驻顶栏（随页面参与切页/push 动画；玻璃按钮折射顶栏局部内容）。
                 // 周次选择器与学期标题同行（titleTrailing），对齐紧凑顶栏
+                val showBackCapsule = backToCurrentWeek.visible
+                val hasTrailingSlot = !railHostsActions || thisWeek != null
+                val trailingReservedWidth by animateDpAsState(
+                    targetValue = when {
+                        showBackCapsule && !railHostsActions -> 120.dp
+                        showBackCapsule && railHostsActions -> 76.dp
+                        !railHostsActions -> 48.dp
+                        else -> 0.dp
+                    },
+                    label = "scheduleTopBarTrailingReserve",
+                )
                 GlassTopBar(
                     title = selected?.label ?: "课表",
                     // 壁纸显示期间顶栏不再铺不透明底：否则课表上方会出现一条实心色带
@@ -670,52 +739,94 @@ fun ScheduleScreen(
                                 .padding(vertical = 4.dp, horizontal = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            val sub = buildString {
-                                if (showStudentName && studentName.isNotEmpty()) {
-                                    append(studentName); append(" · ")
-                                }
-                                append(if (currentPage == 0) "全部课程" else "第 $currentPage 周")
-                            }
+                            val weekLabel = if (currentPage == 0) "全部课程" else "第 $currentPage 周"
                             val subInk = Wallpaper.adaptiveInk(
                                 MaterialTheme.colorScheme.onSurfaceVariant,
                                 variant = true,
                             ).copy(alpha = titleAlpha)
-                            Text(sub, fontSize = 12.sp, color = subInk)
+                            if (showStudentName && studentName.isNotEmpty()) {
+                                Text(
+                                    studentName,
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .widthIn(max = if (showBackCapsule) 56.dp else 88.dp),
+                                    fontSize = 12.sp,
+                                    color = subInk,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    " · ",
+                                    fontSize = 12.sp,
+                                    color = subInk,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            Text(
+                                weekLabel,
+                                fontSize = 12.sp,
+                                color = subInk,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                             Spacer(Modifier.width(6.dp))
                             Icon(Icons.Filled.UnfoldMore, null, Modifier.size(14.dp), tint = subInk)
                         }
                     },
                     // 与系统相册对齐：右侧按钮离屏幕边缘留 18dp（默认 8dp 太贴边）
                     trailingEndPadding = 18.dp,
-                    // 宽屏侧栏展开时「更多」入口在侧栏右上角，顶栏不再重复绘制
-                    trailing = if (railHostsActions) {
+                    trailingReservedWidth = trailingReservedWidth,
+                    // 宽屏侧栏展开时「更多」入口在侧栏右上角，顶栏仅按需显示「回本周」胶囊
+                    trailing = if (!hasTrailingSlot) {
                         null
                     } else {
                         {
-                            // Miuix 玻璃按钮：既作全局菜单锚点（外壳统一创建的 host.moreAnchor），
-                            // 打开期间由 anchor 隐藏本体并绘制替身，收起时缩回原位。
-                            // 采样页面背景（底色/壁纸/压暗），不含页面内容与玻璃自身：
-                            // 顶栏局部捕获层是透明的，玻璃材质拿不到背景、深浅色都显不出来。
-                            val pageBackground = LocalPageBackgroundBackdrop.current
-                            val moreBackdrop = remember(pageBackground) {
-                                pageBackground?.let { KyantMiuixBackdrop(it) }
-                            }
-                            MiuixGlassIconButton(
-                                onClick = {
-                                    Haptics.tap()
-                                    host.openMore(host.moreAnchor)
-                                },
-                                modifier = Modifier.glassPopupAnchor(host.moreAnchor, cornerRadius = 18.dp),
-                                backdrop = moreBackdrop,
-                                size = 36.dp,
-                            ) {
-                                Icon(
-                                    Icons.Filled.MoreVert,
-                                    "更多",
-                                    Modifier
-                                        .size(18.dp)
-                                        .glassPopupAnchorContent(host.moreAnchor),
-                                )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                AnimatedVisibility(
+                                    visible = showBackCapsule,
+                                    enter = fadeIn(animationSpec = tween(180)),
+                                    exit = fadeOut(animationSpec = tween(150)),
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        BackToCurrentWeekCapsule(
+                                            targetWeek = thisWeek,
+                                            enabled = showBackCapsule,
+                                            onClick = { animateBackToCurrentWeek(withHaptic = true) },
+                                        )
+                                        if (!railHostsActions) {
+                                            Spacer(Modifier.width(8.dp))
+                                        }
+                                    }
+                                }
+                                if (!railHostsActions) {
+                                    // Miuix 玻璃按钮：既作全局菜单锚点（外壳统一创建的 host.moreAnchor），
+                                    // 打开期间由 anchor 隐藏本体并绘制替身，收起时缩回原位。
+                                    // 采样页面背景（底色/壁纸/压暗），不含页面内容与玻璃自身：
+                                    // 顶栏局部捕获层是透明的，玻璃材质拿不到背景、深浅色都显不出来。
+                                    val pageBackground = LocalPageBackgroundBackdrop.current
+                                    val moreBackdrop = remember(pageBackground) {
+                                        pageBackground?.let { KyantMiuixBackdrop(it) }
+                                    }
+                                    MiuixGlassIconButton(
+                                        onClick = {
+                                            Haptics.tap()
+                                            host.openMore(host.moreAnchor)
+                                        },
+                                        modifier = Modifier.glassPopupAnchor(host.moreAnchor, cornerRadius = 18.dp),
+                                        backdrop = moreBackdrop,
+                                        size = 36.dp,
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.MoreVert,
+                                            "更多",
+                                            Modifier
+                                                .size(18.dp)
+                                                .glassPopupAnchorContent(host.moreAnchor),
+                                        )
+                                    }
+                                }
                             }
                         }
                     },
@@ -770,7 +881,7 @@ fun ScheduleScreen(
                                     } else {
                                         listOf(page)
                                     }
-                                    val onCreateBlocks: (List<Pair<Int, List<Int>>>) -> Unit = { blocks ->
+                                    val onCreateBlocks: (List<Pair<Int, List<Int>>>) -> List<Course> = { blocks ->
                                         val created = blocks.map { (day, secs) ->
                                             Course(
                                                 name = "新自定义课程",
@@ -790,6 +901,7 @@ fun ScheduleScreen(
                                         }
                                         mutateCustomCourses { it + created }
                                         toast("已添加 ${created.size} 个自定义方格，点击方格编辑内容")
+                                        created
                                     }
                                     if (page == 0) {
                                         ScheduleGrid(
@@ -828,6 +940,65 @@ fun ScheduleScreen(
                 }
             }
         }
+}
+
+/** 顶栏「回本周」液态玻璃胶囊按钮。 */
+@Composable
+private fun BackToCurrentWeekCapsule(
+    targetWeek: Int?,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val pageBackground = LocalPageBackgroundBackdrop.current
+    val backdrop = pageBackground ?: LocalTopBarBackdrop.current ?: LocalAppBackdrop.current
+    val surfaceColor = MaterialTheme.colorScheme.surface.copy(alpha = if (Wallpaper.shown) 0.35f else 0.55f)
+    val ink = Wallpaper.adaptiveInk(MaterialTheme.colorScheme.onSurface)
+    val description = if (targetWeek != null) "回本周，第${targetWeek}周" else "回本周"
+
+    Box(
+        modifier = modifier
+            .height(36.dp)
+            .drawBackdrop(
+                backdrop = backdrop,
+                shape = { Capsule(style = RoundedCornerStyle.Circular) },
+                effects = {
+                    vibrancy()
+                    blur(4f.dp.toPx())
+                    lens(10f.dp.toPx(), 14f.dp.toPx())
+                },
+                shadow = { Shadow(radius = 4f.dp, offset = DpOffset(0f.dp, 1f.dp)) },
+                onDrawSurface = { drawRect(surfaceColor) },
+            )
+            .semantics {
+                contentDescription = description
+            }
+            .clickable(
+                interactionSource = null,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClickLabel = "回到本周",
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = "回本周",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = ink,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+private tailrec fun Context.findLifecycleOwner(): LifecycleOwner? = when (this) {
+    is LifecycleOwner -> this
+    is ContextWrapper -> baseContext.findLifecycleOwner()
+    else -> null
 }
 
 /** 警示红：与考试页「回顾中」按钮同色（同步失败 / 重新登录芯片的底色） */

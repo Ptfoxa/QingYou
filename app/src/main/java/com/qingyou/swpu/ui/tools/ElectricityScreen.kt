@@ -36,6 +36,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -66,9 +67,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qingyou.swpu.QingYouApplication
@@ -91,6 +96,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private const val SWPU_LOGISTICS_URL = "https://hqfw.swpu.edu.cn/"
+private const val PAYMENT_DISCLAIMER_PREFIX = "缴费说明与免责声明："
+private const val PAYMENT_DISCLAIMER_BODY =
+    "轻柚是非官方开源工具。开发者和贡献者仅提供查询与跳转入口，不代收、保管或经手款项。余额与到账情况以学校和银行记录为准。付款前请核对网址、收款单位、校区、楼栋、房间和金额。信息不符请停止付款，通过学校后勤服务网核实。如有扣款异常，请保留凭证并联系学校后勤或银行。"
 
 private data class PendingElectricityQuery(
     val building: String,
@@ -246,6 +256,13 @@ fun ElectricityScreen(onBack: () -> Unit) {
             savingQr = false
             Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()
         }
+    }
+
+    fun openExternalUrl(url: String) {
+        runCatching { uriHandler.openUri(url) }
+            .onFailure {
+                Toast.makeText(ctx, "无法打开浏览器", Toast.LENGTH_SHORT).show()
+            }
     }
 
     val requestStorage = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -454,12 +471,7 @@ fun ElectricityScreen(onBack: () -> Unit) {
                             color = scheme.onSurfaceVariant,
                         )
                         TextButton(
-                            onClick = {
-                                runCatching { uriHandler.openUri(campus.officialQueryUrl) }
-                                    .onFailure {
-                                        Toast.makeText(ctx, "无法打开浏览器", Toast.LENGTH_SHORT).show()
-                                    }
-                            },
+                            onClick = { openExternalUrl(campus.officialQueryUrl) },
                         ) { Text("打开农行官方查询") }
                     }
                 }
@@ -488,6 +500,35 @@ fun ElectricityScreen(onBack: () -> Unit) {
                         fontWeight = FontWeight.Medium,
                         color = scheme.onSurface,
                     )
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(SettingsAccents.Orange.copy(alpha = 0.09f))
+                            .border(
+                                width = 1.dp,
+                                color = SettingsAccents.Orange.copy(alpha = 0.28f),
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            .padding(12.dp),
+                    ) {
+                        Text(
+                            buildAnnotatedString {
+                                withStyle(
+                                    SpanStyle(
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = SettingsAccents.Orange,
+                                    ),
+                                ) {
+                                    append(PAYMENT_DISCLAIMER_PREFIX)
+                                }
+                                append(PAYMENT_DISCLAIMER_BODY)
+                            },
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.5.sp,
+                            color = scheme.onSurface,
+                        )
+                    }
                     TextButton(
                         enabled = !savingQr && permissionQr == null,
                         onClick = {
@@ -501,6 +542,21 @@ fun ElectricityScreen(onBack: () -> Unit) {
                             }
                         },
                     ) { Text(if (savingQr) "正在保存…" else "保存到相册") }
+                    Column(
+                        Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OfficialSourceUrlRow(
+                            label = "学校后勤服务网 → 快速通道 → 电费充值",
+                            url = SWPU_LOGISTICS_URL,
+                            onClick = { openExternalUrl(SWPU_LOGISTICS_URL) },
+                        )
+                        OfficialSourceUrlRow(
+                            label = "农行缴费原页（${campus.label}）",
+                            url = campus.officialQueryUrl,
+                            onClick = { openExternalUrl(campus.officialQueryUrl) },
+                        )
+                    }
                 }
             }
 
@@ -705,6 +761,49 @@ private fun BuildingSelector(
     }
 }
 
+
+@Composable
+private fun OfficialSourceUrlRow(
+    label: String,
+    url: String,
+    onClick: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(scheme.onSurface.copy(alpha = 0.04f))
+            .border(1.dp, scheme.onSurface.copy(alpha = 0.08f), shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                label,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = scheme.onSurface,
+            )
+            Text(
+                url,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                color = SettingsAccents.Blue,
+                textDecoration = TextDecoration.Underline,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Icon(
+            Icons.Outlined.ChevronRight,
+            null,
+            Modifier.size(16.dp),
+            tint = scheme.onSurfaceVariant,
+        )
+    }
+}
 
 @Composable
 private fun BillRow(

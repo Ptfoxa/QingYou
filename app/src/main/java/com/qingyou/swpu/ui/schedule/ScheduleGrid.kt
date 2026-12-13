@@ -1,8 +1,9 @@
 package com.qingyou.swpu.ui.schedule
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
@@ -27,10 +28,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,6 +64,8 @@ import com.qingyou.swpu.data.model.skipKey
 import com.qingyou.swpu.data.model.WeekDates
 import com.qingyou.swpu.ui.glass.Haptics
 import com.qingyou.swpu.ui.wallpaper.Wallpaper
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import java.time.LocalDate
 import kotlin.math.abs
 import kotlin.math.max
@@ -110,8 +118,8 @@ fun ScheduleGrid(
     allowLongPressCreate: Boolean = false,
     /** 框选拖动手势激活态回调（父层据此锁定横向翻周） */
     onDragSelectingChange: (Boolean) -> Unit = {},
-    /** 松手确认选区：每项为 `(dayOfWeek, contiguousSections)`（同天相邻自动合并，跨天拆分，跳过已有课） */
-    onCreateCustomBlocks: ((List<Pair<Int, List<Int>>>) -> Unit)? = null,
+    /** 松手仍立即创建课程，返回同序的课程，让预选块能过渡到其对应的卡片。 */
+    onCreateCustomBlocks: ((List<Pair<Int, List<Int>>>) -> List<Course>)? = null,
 ) {
     val headerHeightDp = 40.dp
     val timeColumnWidth = 48.dp
@@ -127,6 +135,8 @@ fun ScheduleGrid(
     // （无壁纸时 adaptiveInk 原样返回主题色，行为不变）。课程卡有自己的不透明底，不参与。
     val labelInk = Wallpaper.adaptiveInk(scheme.onSurfaceVariant)
     val mutedInk = Wallpaper.adaptiveInk(scheme.outline, variant = true)
+    val createBlocks by rememberUpdatedState(onCreateCustomBlocks)
+    val dragSelectingChange by rememberUpdatedState(onDragSelectingChange)
     val visible = if (currentWeek == null) courses
     else courses.filter { it.inWeek(currentWeek) }
     val now = LocalDate.now()
@@ -256,6 +266,8 @@ fun ScheduleGrid(
             }
             var dragStart by remember { mutableStateOf<Pair<Int, Int>?>(null) }
             var dragCurrent by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+            var selectionGesture by remember { mutableStateOf(0) }
+            var released by remember { mutableStateOf(emptyMap<SelectionRun, Pair<SelectionBlock, Course>>()) }
             val previewBlocks = remember(dragStart, dragCurrent, occupiedCells, sectionCount) {
                 val s = dragStart
                 val e = dragCurrent
@@ -263,6 +275,40 @@ fun ScheduleGrid(
                     computePreviewBlocks(s, e, occupiedCells, sectionCount)
                 } else {
                     emptyList()
+                }
+            }
+            val previewTargets = remember(previewBlocks, occupiedCells, sectionCount) {
+                selectionTargets(previewBlocks, occupiedCells, sectionCount)
+            }
+            val visibleCustomIds = remember(placedCourses) {
+                placedCourses.mapNotNull { it.course.customId }.toSet()
+            }
+            val releaseVisible = released.values.all { (_, course) -> course.customId in visibleCustomIds }
+            val commitMotion = mutableMapOf<SelectionRun, CommittedSelection>()
+            val cardReveal = mutableMapOf<String, State<Float>>()
+            for ((run, entry) in released) {
+                val course = entry.second
+                val id = course.customId ?: continue
+                key(run, id) {
+                    val visible = id in visibleCustomIds
+                    val animation = remember { Animatable(0f) }
+                    LaunchedEffect(visible) {
+                        if (visible) animation.animateTo(1f, tween(SelectionCommitMillis))
+                    }
+                    val progress = animation.asState()
+                    val index = courseColorIndex?.get(course.name) ?: abs(course.name.hashCode()) % kCoursePalette.size
+                    commitMotion[run] = CommittedSelection(progress, courseColorsForIndex(index, isDark).first)
+                    cardReveal[id] = progress
+                }
+            }
+            LaunchedEffect(released, releaseVisible) {
+                if (released.isNotEmpty()) {
+                    if (releaseVisible) {
+                        snapshotFlow { cardReveal.values.all { it.value >= 1f } }.first { it }
+                    } else {
+                        delay(1800L)
+                    }
+                    released = emptyMap()
                 }
             }
 
@@ -288,9 +334,11 @@ fun ScheduleGrid(
                                         val cell = cellFromOffset(offset)
                                         if (cell != null && cell !in occupiedCells) {
                                             Haptics.tap()
+                                            released = emptyMap()
+                                            selectionGesture++
                                             dragStart = cell
                                             dragCurrent = cell
-                                            onDragSelectingChange(true)
+                                            dragSelectingChange(true)
                                         }
                                     },
                                     onDrag = { change, _ ->
@@ -308,18 +356,22 @@ fun ScheduleGrid(
                                         val e = dragCurrent
                                         dragStart = null
                                         dragCurrent = null
-                                        onDragSelectingChange(false)
+                                        dragSelectingChange(false)
                                         if (s != null && e != null) {
-                                            val created = computePreviewBlocks(s, e, occupiedCells, sectionCount)
-                                            if (created.isNotEmpty()) {
-                                                onCreateCustomBlocks(created)
+                                            val ranges = computePreviewBlocks(s, e, occupiedCells, sectionCount)
+                                            if (ranges.isNotEmpty()) {
+                                                val created = createBlocks?.invoke(ranges).orEmpty()
+                                                released = selectionTargets(ranges, occupiedCells, sectionCount)
+                                                    .entries.zip(created) { (run, block), course ->
+                                                        run to (block to course)
+                                                    }.toMap()
                                             }
                                         }
                                     },
                                     onDragCancel = {
                                         dragStart = null
                                         dragCurrent = null
-                                        onDragSelectingChange(false)
+                                        dragSelectingChange(false)
                                     },
                                 )
                             }
@@ -399,36 +451,21 @@ fun ScheduleGrid(
                         showTeacherName = showTeacherName,
                         moved = p.moved,
                         dimmed = dimmed,
+                        revealProgress = c.customId?.let(cardReveal::get),
                         onDetail = { onCourseDetail?.invoke(c, cardDate) },
                     )
                 }
-                // 长按拖选实时预选方格（同天连续自动合并，跨天按天拆分，自动跳过已有课程格）
-                for ((day, secs) in previewBlocks) {
-                    val startSec = secs.first()
-                    val span = secs.size
-                    val compact = dayW < compactThreshold.value
-                    val previewShape = RoundedCornerShape(if (compact) 10.dp else 15.dp)
-                    Box(
-                        Modifier
-                            .offset(
-                                x = (48f + (day - 1) * dayW + 1.5f).dp,
-                                y = ((startSec - 1) * rowH + 1.5f).dp,
-                            )
-                            .width((dayW - 3f).dp)
-                            .height((span * rowH - 3f).dp)
-                            .clip(previewShape)
-                            .background(scheme.primary.copy(alpha = 0.24f))
-                            .border(1.8.dp, scheme.primary, previewShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            "松手添加",
-                            fontSize = if (compact) 9.5.sp else 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = scheme.primary,
-                            maxLines = 1,
-                        )
-                    }
+                key(selectionGesture) {
+                    ScheduleSelectionPreview(
+                        targets = released.mapValues { it.value.first } + previewTargets,
+                        committed = commitMotion,
+                        timeColumnWidth = timeColumnWidth.value,
+                        dayWidth = dayW,
+                        rowHeight = rowH,
+                        compact = dayW < compactThreshold.value,
+                        tint = scheme.primary,
+                        modifier = Modifier.matchParentSize(),
+                    )
                 }
             }
         }
@@ -485,13 +522,14 @@ private fun CourseCard(
     showTeacherName: Boolean,
     moved: Boolean = false,
     dimmed: Boolean = false,
+    revealProgress: State<Float>? = null,
     onDetail: () -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
     val start = c.sections.first().coerceIn(1, sectionCount)
     // 「不上了」半透明只能降各色 alpha，不能用 Modifier.alpha：
     // 捕获层(layerBackdrop)子树内的离屏 alpha 图层会被 HyperOS 3 RenderThread 丢弃，整卡不绘制
-    val dim = if (dimmed) 0.4f else 1f
+    val dim = (if (dimmed) 0.4f else 1f) * (revealProgress?.value ?: 1f)
     val bgColor = background.copy(alpha = background.alpha * dim)
     val textColorDim = textColor.copy(alpha = textColor.alpha * dim)
     val subColor = textColorDim.copy(alpha = textColorDim.alpha * 0.72f)

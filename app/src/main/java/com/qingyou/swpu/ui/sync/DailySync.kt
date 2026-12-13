@@ -24,6 +24,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.LocalTime
+import com.qingyou.swpu.data.net.SessionPolicy
 
 /** 每日同步阶段：课表页底栏槽的芯片据此渲染。 */
 enum class SyncPhase { Idle, Syncing, NeedLogin, Failed }
@@ -59,12 +60,22 @@ object DailySync {
 
     private var job: Job? = null
     private var started = false
+    @Volatile private var deferredAtNight = false
+
+    private var lastForegroundDay: LocalDate? = null
+
+    /** 跨日或夜间跳过同步后，仅在白天首次回到前台时补一次。 */
+    fun resumeIfDeferred(app: QingYouApplication) {
+        if (started && !isQuietHours() && !isRunning &&
+            (deferredAtNight || lastForegroundDay != LocalDate.now(SessionPolicy.zone))
+        ) start(app)
+    }
 
     /** 教务夜停时间段提示（00:00–06:00）。 */
-    const val QUIET_HOURS_HINT = "教务系统可能正处于夜间维护时段（00:00–06:00），请白天再试"
+    const val QUIET_HOURS_HINT = SessionPolicy.NIGHT
 
     /** 西南石油大学教务平台夜间维护时段（00:00–06:00）：自动同步静默跳过，展示本地缓存。 */
-    fun isQuietHours(now: LocalTime = LocalTime.now()): Boolean = now.hour in 0..5
+    fun isQuietHours(now: LocalTime = LocalTime.now(SessionPolicy.zone)): Boolean = SessionPolicy.quiet(now)
 
     /** 同步作业是否正在跑（考试页据此决定要不要自己再发一份请求） */
     val isRunning: Boolean get() = job?.isActive == true
@@ -82,7 +93,9 @@ object DailySync {
      */
     fun start(app: QingYouApplication) {
         if (job?.isActive == true) return
+        deferredAtNight = false
         started = true
+        lastForegroundDay = LocalDate.now(SessionPolicy.zone)
         job = app.syncScope.launch {
             val today = LocalDate.now()
             // 只看有数据的学期：升级残留的空学期缓存不能当「今天已同步」的门控，
@@ -97,6 +110,7 @@ object DailySync {
                 runCatching { app.store.loadLastSyncDay() }.getOrNull() == today.toString()
 
             if (isQuietHours()) {
+                deferredAtNight = true
                 // 夜间维护时段（00:00–06:00）：静默展示本地缓存，不发自动同步请求也不弹失败窗
                 hydrateSemesterList(app)
                 if (cachedFirst != null && cached != null) {
@@ -149,6 +163,8 @@ object DailySync {
         job?.cancel()
         job = null
         started = false
+        lastForegroundDay = null
+        deferredAtNight = false
         phase.value = SyncPhase.Idle
         prompt.value = null
         changed.value = emptyList()
@@ -343,7 +359,7 @@ object DailySync {
 
     /** 小部件推送的唯一收口：色表、跳过标记、调休开关都按当前持久化状态带齐 */
     private suspend fun pushWidget(app: QingYouApplication, courses: List<Course>, wd: WeekDates?) {
-        if (courses.isEmpty()) return
+        // 空课表也要让 WidgetPusher 通知实时课况撤销旧提醒。
         // 读偏好是阻塞 DataStore；失败不能把同步作业（或零请求快速路径）带崩
         runCatching {
             WidgetPusher.push(
