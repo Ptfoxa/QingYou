@@ -62,6 +62,21 @@ android {
         localeFilters += listOf("zh", "en")
     }
 
+    packaging {
+        resources {
+            // SM2/SM4 使用 lightweight 引擎；这五项属于未使用的 Picnic / X.509 诊断。
+            // Java 资源不会随 R8 代码裁剪移除，合计会给 APK 增加约 1.23 MB。
+            // 仅排除已核实无调用的资源，不通配删除许可证或其他算法资源。
+            excludes += setOf(
+                "org/bouncycastle/pqc/crypto/picnic/lowmcL1.bin.properties",
+                "org/bouncycastle/pqc/crypto/picnic/lowmcL3.bin.properties",
+                "org/bouncycastle/pqc/crypto/picnic/lowmcL5.bin.properties",
+                "org/bouncycastle/x509/CertPathReviewerMessages.properties",
+                "org/bouncycastle/x509/CertPathReviewerMessages_de.properties",
+            )
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -111,6 +126,9 @@ dependencies {
     implementation("top.yukonga.miuix.kmp:miuix-icons-symbol-android:0.9.5-rc05")
     // 弹层返回处理需要编译期可见（miuix-glass 以 implementation 引入该库）
     implementation("androidx.navigationevent:navigationevent-compose:1.2.0")
+
+    // 国密 SM2/SM4：只调用 lightweight API，不注册完整 BouncyCastleProvider；由 R8 裁剪代码。
+    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
 
     // 测试
     testImplementation("junit:junit:4.13.2")

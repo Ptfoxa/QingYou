@@ -64,7 +64,7 @@ import top.yukonga.miuix.kmp.squircle.squircleSurface
  * - 月视图日历（节假日调休 + 个人课表 + 考试日期联动）
  * - 教务处通知（西南石油大学教务处官网通知公告 & 新闻报道）
  * - 空闲教室查询（西南石油大学实时空闲教室查询）
- * - 宿舍电费快捷入口（跳转后勤服务网 hqfw.swpu.edu.cn，不在本地存任何后勤凭据）
+ * - 宿舍电费（农业银行缴费中心查询剩余度数并充值跳转，不在本地存任何凭据）
  */
 @Composable
 fun ToolsScreen(
@@ -74,13 +74,6 @@ fun ToolsScreen(
     val ctx = LocalContext.current
     val isWide = TabletUi.enabled.value && LocalConfiguration.current.screenWidthDp >= 600
 
-    fun openElectricityPortal() {
-        runCatching {
-            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://hqfw.swpu.edu.cn")))
-        }.onFailure {
-            Toast.makeText(ctx, "无法打开浏览器，请手动访问 hqfw.swpu.edu.cn", Toast.LENGTH_SHORT).show()
-        }
-    }
 
     @Composable
     fun ToolListPage() {
@@ -133,10 +126,10 @@ fun ToolsScreen(
                         )
                         ToolTile(
                             title = "宿舍电费",
-                            subtitle = "跳转后勤服务网查询与充值",
+                            subtitle = "按校区查剩余度数并充值",
                             icon = Icons.Filled.Bolt,
                             accent = SettingsAccents.Orange,
-                            onClick = { openElectricityPortal() },
+                            onClick = { onSubChange("electricity") },
                             modifier = Modifier.weight(1f).fillMaxHeight(),
                         )
                     }
@@ -152,6 +145,7 @@ fun ToolsScreen(
             "calendar" -> MiniCalendarScreen(onBack = { onSubChange(null) })
             "news" -> DeanNewsScreen(onBack = { onSubChange(null) })
             "empty_classroom" -> EmptyClassroomScreen(onBack = { onSubChange(null) })
+            "electricity" -> ElectricityScreen(onBack = { onSubChange(null) })
             else -> ToolListPage()
         }
     } else {
@@ -165,6 +159,7 @@ fun ToolsScreen(
                     "calendar" -> MiniCalendarScreen(onBack = { onSubChange(null) })
                     "news" -> DeanNewsScreen(onBack = { onSubChange(null) })
                     "empty_classroom" -> EmptyClassroomScreen(onBack = { onSubChange(null) })
+                    "electricity" -> ElectricityScreen(onBack = { onSubChange(null) })
                 }
             },
         )

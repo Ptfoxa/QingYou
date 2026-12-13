@@ -14,6 +14,9 @@
     <!-- 应用内更新：下载完成后调起系统安装器 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- Android 8/9 保存缴费二维码到系统相册 -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+
     <application
         android:name=".QingYouApplication"
         android:allowBackup="false"

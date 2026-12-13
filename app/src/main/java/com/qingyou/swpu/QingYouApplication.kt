@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import com.qingyou.swpu.data.cache.ScheduleCache
 import com.qingyou.swpu.data.net.EduClient
+import com.qingyou.swpu.data.net.ElectricityClient
 import com.qingyou.swpu.data.net.SessionCookieStore
 import com.qingyou.swpu.data.net.SwpuDeanNewsClient
 import com.qingyou.swpu.data.net.WiseduSwpuClient
@@ -28,6 +29,8 @@ class QingYouApplication : Application() {
         private set
     lateinit var newsClient: SwpuDeanNewsClient
         private set
+    lateinit var electricityClient: ElectricityClient
+        private set
 
     /** 每日同步专用作用域（应用级）：页面切换时不随界面协程取消。 */
     val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -48,6 +51,7 @@ class QingYouApplication : Application() {
             semesterCache = store,
         )
         newsClient = SwpuDeanNewsClient(applicationContext.cacheDir)
+        electricityClient = ElectricityClient(applicationContext.cacheDir)
     }
 
     companion object {

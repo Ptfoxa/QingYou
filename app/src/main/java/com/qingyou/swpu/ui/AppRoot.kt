@@ -128,6 +128,7 @@ fun AppRoot() {
                     SessionGuard.clear()
                     DailySync.cancel()
                     CoroutineScope(Dispatchers.IO).launch {
+                        app.electricityClient.clearCache()
                         runCatching { app.client.logout() }
                         runCatching { app.cache.clear() }
                     }
