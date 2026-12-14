@@ -47,6 +47,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -554,11 +557,20 @@ private fun CourseCard(
         val hDp = (span * rowHeight - 3f).dp.value
         val roomy = hDp >= 80f
         val mid = hDp >= 52f
-        val showTeacher = showTeacherName && c.teacher.isNotEmpty() && mid
-        val showWeek = !compact && c.isAlternate && roomy && !moved
-        // 高卡给教室两行；两节高的卡名称让出一行，三节以上仍留四行
-        val locationMaxLines = if (roomy) 2 else 1
-        val nameMaxLines = if (compact) (if (span == 1) 2 else 3) else if (span >= 3) 4 else 3
+        val density = LocalDensity.current
+        val subLine = (if (compact) 10.8 else 12.0).sp
+        val lineDp = with(density) { subLine.toDp().value }
+        val titleDp = with(density) { nameLine.sp.toDp().value }
+        val locationMaxLines = if (hDp >= titleDp + 2 * lineDp + 3) 2 else 1
+        val roomHeight = if (c.location.isNotBlank()) locationMaxLines * lineDp else 0f
+        val available = hDp - roomHeight - 3f
+        val showTeacher = showTeacherName && c.teacher.isNotEmpty() && mid &&
+            available >= 2 * titleDp + lineDp
+        val remaining = available - (if (showTeacher) lineDp else 0f)
+        val showWeek = !compact && c.isAlternate && roomy && !moved && remaining >= 2 * titleDp + lineDp + 2
+        val titleBudget = remaining - (if (showWeek) lineDp + 2 else 0f)
+        val limit = if (compact) (if (span == 1) 2 else 3) else if (span >= 3) 4 else 3
+        val nameMaxLines = (titleBudget / titleDp).toInt().coerceIn(1, limit)
 
         // 文字组：撑满整卡后居中（等同 Flutter Positioned.fill+Column center），
         // 文字块始终垂直居中
@@ -593,13 +605,23 @@ private fun CourseCard(
                         color = subColor,
                     )
                 } else if (c.location.isNotEmpty()) {
+                    val widthPx = with(density) { (cardW - if (compact) 4f else 8f).dp.roundToPx() }
+                    val style = LocalTextStyle.current.copy(fontSize = subFont, lineHeight = subLine)
+                    val measurer = rememberTextMeasurer(cacheSize = 3)
+                    val label = remember(c.location, widthPx, locationMaxLines, style, measurer) {
+                        roomLabel(c.location) { candidate ->
+                            !measurer.measure(
+                                candidate, style = style, maxLines = locationMaxLines,
+                                constraints = Constraints(maxWidth = (widthPx - 1).coerceAtLeast(1)),
+                            ).hasVisualOverflow
+                        }
+                    }
                     Text(
-                        c.location,
+                        label,
                         textAlign = TextAlign.Center,
                         maxLines = locationMaxLines,
                         overflow = TextOverflow.Ellipsis,
-                        fontSize = subFont,
-                        lineHeight = (if (compact) 10.8 else 12.0).sp,
+                        style = style,
                         color = subColor,
                     )
                 }

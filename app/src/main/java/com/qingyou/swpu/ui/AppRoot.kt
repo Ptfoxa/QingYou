@@ -189,7 +189,7 @@ fun AppRoot() {
                     SessionGuard.clear()
                     DailySync.cancel()
                     SchedulePageCache.errorState.value = null
-                    reloginHint = "教务平台要求重新验证身份，请登录后继续同步。已缓存的数据仍保留在本机。"
+                    reloginHint = "请重新登录以恢复教务同步。已缓存的数据仍保留在本机。"
                     loggedIn = false
                 },
                 openSettingsRequest = openSettingsRequest,

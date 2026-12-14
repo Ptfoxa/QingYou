@@ -567,16 +567,16 @@ fun ScheduleScreen(
             dismissText = "知道了",
             onDismiss = { SchedulePageCache.fallbackNoticeState.value = false },
         )
-        // 同步失败：说清楚现在看到的是缓存，并按需再跑一次
+        // 用户主动选择重新登录时保留本地课表
         GlassDialog(
             visible = showSyncFailInfo,
             onDismissRequest = { showSyncFailInfo = false },
             title = "同步失败",
-            textString = "离线模式：展示本地缓存数据，联网后自动更新。",
-            confirmText = "再试一次",
+            textString = "暂时无法同步教务数据。可以继续查看本地缓存。如果网络正常但仍无法同步，请重新登录。",
+            confirmText = "重新登录",
             onConfirm = {
                 showSyncFailInfo = false
-                DailySync.start(app)
+                onRelogin()
             },
             dismissText = "关闭",
             onDismiss = { showSyncFailInfo = false },
